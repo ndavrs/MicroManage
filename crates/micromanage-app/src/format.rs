@@ -15,6 +15,17 @@ pub fn duration(ms: i64) -> String {
     }
 }
 
+/// A duration from a query, in microseconds: `MM:SS`, with `.mmm` when it is
+/// not whole seconds. A query can also make a negative one.
+pub fn span(micros: i64) -> String {
+    let ms = (micros.unsigned_abs() / 1000) as i64;
+    let sign = if micros < 0 { "-" } else { "" };
+    match ms % 1000 {
+        0 => format!("{sign}{}", duration(ms)),
+        part => format!("{sign}{}.{part:03}", duration(ms)),
+    }
+}
+
 /// `1,584,670`.
 pub fn count(n: u64) -> String {
     let digits = n.to_string();
@@ -130,6 +141,9 @@ mod tests {
         assert_eq!(duration(2_594_999), "43:14");
         assert_eq!(duration(5_410_000), "01:30:10");
         assert_eq!(duration(-5), "00:00");
+        assert_eq!(span(5_410_000_000), "01:30:10");
+        assert_eq!(span(1_250_999), "00:01.250");
+        assert_eq!(span(-2_000_000), "-00:02");
     }
 
     #[test]

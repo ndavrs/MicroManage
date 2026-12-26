@@ -111,6 +111,7 @@ impl Index {
 
     fn init(conn: Connection) -> Result<Index> {
         schema::migrate(&conn)?;
+        crate::search::prepare(&conn)?;
         Ok(Index { conn })
     }
 

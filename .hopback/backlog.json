@@ -1072,10 +1072,10 @@
       "description": "Part 1 of the KayCue integration (replaces T-62; D-21, D-39, D-41). In micromanage-core/src/search: describe the events table to KayCue as the table Events. Depend on kaycue = \"=0.2.0\" from crates.io (the crate is kaycue, not kaycue-core), and check that scripts/check-deps.sh passes. Columns: ts as datetime with Storage::Integer(Milliseconds); duration as timespan in milliseconds, with source duration_ms; session with source session_id; input as dynamic, with known paths such as command, pattern, file_path, prompt, description and subagent_type; is_error as a string, so users write is_error == 'true' (D-42); the token columns under their own names, such as usage_input (D-43); id, path and line visible. Compile with Dialect::Sqlite, run Dialect::session_setup on each connection, and let a new query or a timeout interrupt a slow one through SQLite's interrupt. The time range picker's range applies before the user's query, as where ts between (...) after the table, so the events_ts index is used. Return the result's columns with their KayCue types and the rows. Replace the field:value parser in query.rs. Tests: fixture index, golden SQL for a few queries, and a test that the range uses the index (EXPLAIN QUERY PLAN).",
       "type": "feature",
       "priority": "medium",
-      "status": "planned",
+      "status": "in_progress",
       "rank": 63,
       "created_at": "2026-12-26T18:38:44.536367Z",
-      "updated_at": "2026-12-26T18:38:44.536367Z",
+      "updated_at": "2026-12-26T18:44:38.905860133Z",
       "source_session": "20261226T182553Z-15fe0c",
       "recorded_by": "claude-code",
       "origin": "user_requested"

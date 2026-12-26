@@ -5,11 +5,12 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use micromanage_core::attribution::{run_tokens, segments, time_split};
 use micromanage_core::detect::detect;
 use micromanage_core::index::Index;
+use micromanage_core::search::Query;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -102,21 +103,22 @@ fn main() {
     println!("flags: {kinds:?}");
 
     let t = Instant::now();
-    let q = micromanage_core::search::parse_query("tool:Read").expect("query");
-    let r = index.search(&q, None, 100, 0).expect("search");
-    let h = index.histogram(&q, None, 60).expect("histogram");
-    let f = index
-        .field_counts(
-            &micromanage_core::search::Query::default(),
-            micromanage_core::search::Field::Tool,
-            10,
-        )
-        .expect("field counts");
+    let q = Query::new("Events | where tool == 'Read'", None).expect("query");
+    let search = index
+        .start_search(Default::default(), Duration::from_secs(60))
+        .expect("search");
+    let rows = search.rows(&q, &[], 100).expect("rows");
+    let all = search.summary(&q).expect("summary");
+    let h = search
+        .histogram(&q, all.span.unwrap_or_default(), 60)
+        .expect("histogram");
+    let f = search.facet(&q, "agent_type", 10).expect("field counts");
     println!(
-        "search tool:Read: {} matches, {} histogram slices, top tool {:?}, in {:.3} s",
-        r.total,
-        h.len(),
-        f.first(),
+        "search tool Read: {} of {} rows, {} histogram slices, {} agent types, in {:.3} s",
+        rows.len(),
+        all.rows,
+        h.map_or(0, |h| h.bars.len()),
+        f.map_or(0, |f| f.len()),
         t.elapsed().as_secs_f64()
     );
 }

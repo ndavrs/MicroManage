@@ -1,463 +1,114 @@
-//! Search across every indexed event, in the style of Kibana Discover: matching
-//! rows, a histogram over time and value counts per field. Every row has the
-//! file and line it came from. Copies of a message owned by another file are
-//! left out, as they are from token totals.
+//! Search across every indexed event, in the style of Kibana Discover: the rows
+//! a KQL query returns, a histogram over time and value counts per field.
+//! KayCue checks the query and translates it to SQL. Copies of a message owned
+//! by another file are left out, as they are from token totals.
+//!
+//! Every number around the rows is made by KQL steps added after the user's
+//! query, so it describes exactly the rows that the query returns.
 
-pub mod query;
+mod query;
+mod scan;
+mod schema;
+mod suggest;
 
-use rusqlite::types::Value;
-use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-pub use query::{Clause, Field, Op, Query, QueryError, Term, parse_key, parse_query};
+pub use kaycue::{Diagnostic, ResultColumn, ScalarType};
+use rusqlite::types::ValueRef;
+use rusqlite::{OptionalExtension, Row as SqlRow};
 
-use crate::index::{Index, Result};
+pub use query::{Query, START, check, finished, literal, with_filter};
+pub use schema::TABLE;
+pub(crate) use schema::prepare;
+pub use suggest::{Hover, Lookup, Suggestion, Suggestions, complete, hover, lookup};
+
+use crate::index::{Index, IndexError};
 use crate::time::Ts;
+use query::datetime;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EventRow {
-    pub id: i64,
-    pub session_id: String,
-    pub agent_id: Option<String>,
-    pub agent_type: String,
-    pub project: String,
-    /// `user`, `tool_use`, `tool_result` or `response`.
-    pub kind: String,
-    pub tool: Option<String>,
-    pub target: Option<String>,
-    pub model: Option<String>,
-    pub origin: Option<String>,
-    pub ts: Ts,
-    pub duration_ms: Option<i64>,
-    pub file: String,
-    pub line: u32,
-    pub text: Option<String>,
+/// How often SQLite asks whether to stop, in steps of its virtual machine. A
+/// thousand steps take well under a millisecond.
+const STOP_CHECK: i32 = 1_000;
+
+#[derive(Debug)]
+pub enum SearchError {
+    /// The query with the steps added to it is not one KayCue accepts, for
+    /// example because it is too long.
+    Query(Vec<Diagnostic>),
+    /// A newer search replaced this one.
+    Stopped,
+    TimedOut,
+    /// A value could not be converted, or a number does not fit in 64 bits.
+    /// KayCue has one error for both.
+    Value,
+    Index(IndexError),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SearchResult {
-    pub rows: Vec<EventRow>,
-    /// All matches, not only the rows returned.
-    pub total: u64,
-    pub runs: u64,
-}
-
-/// Escapes `%`, `_` and `\` for a LIKE pattern with `ESCAPE '\'`.
-fn like_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// A `*` pattern as a LIKE pattern over the whole value.
-fn like_pattern(s: &str) -> String {
-    like_escape(s).replace('*', "%")
-}
-
-/// A `*` pattern as a GLOB pattern: `?` and `[` are literal, `*` is not.
-fn glob_pattern(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '?' => out.push_str("[?]"),
-            '[' => out.push_str("[[]"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// The SQL for the text a field holds, pushing its parameters. An `input` value
-/// reads as text: numbers as written, booleans as `true` or `false`, objects and
-/// arrays as JSON.
-fn text_sql(field: Field, path: Option<&str>, args: &mut Vec<Value>) -> String {
-    if field != Field::Input {
-        return format!("e.{}", field.column());
-    }
-    let path = path.unwrap_or("$").to_string();
-    args.extend([
-        Value::Text(path.clone()),
-        Value::Text(path.clone()),
-        Value::Text(path),
-    ]);
-    "iif(json_type(e.input, ?) IN ('true', 'false'), json_type(e.input, ?), \
-     CAST(json_extract(e.input, ?) AS TEXT))"
-        .to_string()
-}
-
-/// The SQL for a number comparison, pushing its parameters. An `input` value
-/// only compares when it is a JSON number.
-fn compare_sql(
-    field: Field,
-    path: Option<&str>,
-    op: query::Op,
-    n: i64,
-    args: &mut Vec<Value>,
-) -> String {
-    let sql = if field == Field::Input {
-        let path = path.unwrap_or("$").to_string();
-        args.extend([Value::Text(path.clone()), Value::Text(path)]);
-        format!(
-            "(json_type(e.input, ?) IN ('integer', 'real') AND json_extract(e.input, ?) {} ?)",
-            op.sql()
-        )
-    } else if field.is_numeric() {
-        format!("e.{} {} ?", field.column(), op.sql())
-    } else {
-        return "0".to_string();
-    };
-    args.push(Value::Integer(n));
-    sql
-}
-
-fn clause_sql(c: &Clause, args: &mut Vec<Value>) -> String {
-    let Some(f) = c.field else {
-        // A bare value: text or target.
-        let (op, pat) = match &c.term {
-            Term::Text(v) => ("LIKE", format!("%{}%", like_escape(v))),
-            Term::Pattern(v) => ("LIKE", like_pattern(v)),
-            Term::Exact(v) => ("=", v.clone()),
-            Term::Compare(..) => return "0".to_string(),
-        };
-        let esc = if op == "LIKE" { " ESCAPE '\\'" } else { "" };
-        args.push(Value::Text(pat.clone()));
-        args.push(Value::Text(pat));
-        return format!("(e.text {op} ?{esc} OR e.target {op} ?{esc})");
-    };
-    let path = c.path.as_deref();
-    match &c.term {
-        Term::Compare(op, n) => compare_sql(f, path, *op, *n, args),
-        _ if f.is_numeric() => "0".to_string(),
-        Term::Text(v) if f.is_substring() => {
-            let col = text_sql(f, path, args);
-            args.push(Value::Text(format!("%{}%", like_escape(v))));
-            format!("{col} LIKE ? ESCAPE '\\'")
-        }
-        Term::Pattern(v) if f.is_substring() => {
-            let col = text_sql(f, path, args);
-            args.push(Value::Text(like_pattern(v)));
-            format!("{col} LIKE ? ESCAPE '\\'")
-        }
-        Term::Pattern(v) => {
-            let col = text_sql(f, path, args);
-            args.push(Value::Text(glob_pattern(v)));
-            format!("{col} GLOB ?")
-        }
-        Term::Text(v) | Term::Exact(v) => {
-            let col = text_sql(f, path, args);
-            args.push(Value::Text(v.clone()));
-            format!("{col} = ?")
+impl std::fmt::Display for SearchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SearchError::Query(errors) => match errors.first() {
+                Some(e) => write!(f, "{}", e.message),
+                None => write!(f, "invalid query"),
+            },
+            SearchError::Stopped => write!(f, "the search was replaced"),
+            SearchError::TimedOut => write!(f, "the search took too long"),
+            SearchError::Value => write!(f, "a value could not be converted"),
+            SearchError::Index(e) => write!(f, "{e}"),
         }
     }
 }
 
-/// The WHERE clause for a query and time range, with its parameters. Values are
-/// always bound, never pasted into the SQL.
-fn where_sql(q: &Query, range: Option<(Ts, Ts)>) -> (String, Vec<Value>) {
-    let mut parts = vec![
-        "NOT EXISTS (SELECT 1 FROM copies c WHERE c.message_id = e.message_id AND c.path = e.path)"
-            .to_string(),
-    ];
-    let mut args: Vec<Value> = Vec::new();
-    // SQLite binds AND before OR. Enclose the entire expression so global
-    // filters (including pagination) always apply to every alternative.
-    let mut expression = String::new();
-    for c in &q.clauses {
-        if !expression.is_empty() {
-            expression.push_str(if c.or_before { " OR " } else { " AND " });
-        }
-        let cond = clause_sql(c, &mut args);
-        // A missing value never matches, and NOT of it does.
-        if c.negate {
-            expression.push_str("NOT ");
-        }
-        expression.push_str(&format!("coalesce({cond}, 0)"));
-    }
-    if !expression.is_empty() {
-        parts.push(format!("({expression})"));
-    }
-    if let Some((from, to)) = range {
-        parts.push("e.ts BETWEEN ? AND ?".to_string());
-        args.push(Value::Integer(from));
-        args.push(Value::Integer(to));
-    }
-    (parts.join(" AND "), args)
+impl std::error::Error for SearchError {}
+
+pub type Result<T> = std::result::Result<T, SearchError>;
+
+/// One value of a result.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cell {
+    Null,
+    Bool(bool),
+    Long(i64),
+    Real(f64),
+    Text(String),
+    Time(Ts),
+    /// A duration in microseconds.
+    Span(i64),
+    /// JSON text.
+    Json(String),
 }
 
-impl Index {
-    /// Matching events ordered by time, then id.
-    pub fn search(
-        &self,
-        q: &Query,
-        range: Option<(Ts, Ts)>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<SearchResult> {
-        let (w, args) = where_sql(q, range);
-        let (total, runs) = self.conn.query_row(
-            &format!("SELECT COUNT(*), COUNT(DISTINCT e.session_id) FROM events e WHERE {w}"),
-            rusqlite::params_from_iter(args.iter()),
-            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
-        )?;
-        let rows = self.event_rows(w, args, limit, offset)?;
-        Ok(SearchResult { rows, total, runs })
-    }
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    /// One cell per column of [`Query::columns`].
+    pub cells: Vec<Cell>,
+    /// The event behind the row, when the result still says which one it is.
+    pub event: Option<i64>,
+}
 
-    /// Continue in stable timestamp/id order without recounting earlier matches.
-    pub fn search_after(
-        &self,
-        q: &Query,
-        range: Option<(Ts, Ts)>,
-        after: (Ts, i64),
-        limit: usize,
-    ) -> Result<Vec<EventRow>> {
-        let (mut w, mut args) = where_sql(q, range);
-        w.push_str(" AND (e.ts, e.id) > (?, ?)");
-        args.extend([Value::Integer(after.0), Value::Integer(after.1)]);
-        self.event_rows(w, args, limit, 0)
-    }
+/// What a query's whole result holds, not only the rows read so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Summary {
+    pub rows: u64,
+    /// Different sessions, when the result still has `session`.
+    pub runs: Option<u64>,
+    /// The first and last time, when the result has `ts` and any rows.
+    pub span: Option<(Ts, Ts)>,
+}
 
-    fn event_rows(
-        &self,
-        w: String,
-        mut all: Vec<Value>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<EventRow>> {
-        all.push(Value::Integer(limit as i64));
-        all.push(Value::Integer(offset as i64));
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT e.id, e.session_id, e.agent_id, e.agent_type, e.project, e.kind, e.tool, e.target,
-                    e.model, e.origin, e.ts, e.path, e.line, e.text, e.duration_ms
-             FROM events e WHERE {w} ORDER BY e.ts, e.id LIMIT ? OFFSET ?"
-        ))?;
-        let rows = stmt
-            .query_map(rusqlite::params_from_iter(all.iter()), |r| {
-                Ok(EventRow {
-                    id: r.get(0)?,
-                    session_id: r.get(1)?,
-                    agent_id: r.get(2)?,
-                    agent_type: r.get(3)?,
-                    project: r.get(4)?,
-                    kind: r.get(5)?,
-                    tool: r.get(6)?,
-                    target: r.get(7)?,
-                    model: r.get(8)?,
-                    origin: r.get(9)?,
-                    ts: r.get(10)?,
-                    file: r.get(11)?,
-                    line: r.get(12)?,
-                    text: r.get(13)?,
-                    duration_ms: r.get(14)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
-    }
-
-    /// Match counts in `buckets` equal time slices of `range` (or of the matches'
-    /// own span). Each entry is (slice start, count); empty slices are included.
-    pub fn histogram(
-        &self,
-        q: &Query,
-        range: Option<(Ts, Ts)>,
-        buckets: usize,
-    ) -> Result<Vec<(Ts, u64)>> {
-        let buckets = buckets.max(1) as i64;
-        let (w, args) = where_sql(q, range);
-        let (from, to) = match range {
-            Some(r) => r,
-            None => {
-                let span: (Option<i64>, Option<i64>) = self.conn.query_row(
-                    &format!("SELECT MIN(e.ts), MAX(e.ts) FROM events e WHERE {w}"),
-                    rusqlite::params_from_iter(args.iter()),
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )?;
-                match span {
-                    (Some(a), Some(b)) => (a, b),
-                    _ => (0, 0),
-                }
-            }
-        };
-        // Slices are [from + i*width, from + (i+1)*width); the last one holds `to`.
-        let width = ((to - from) / buckets + 1).max(1);
-        let mut counts = vec![0u64; buckets as usize];
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT (e.ts - ?) / ? AS b, COUNT(*) FROM events e WHERE {w} GROUP BY b",
-        ))?;
-        // The slice placeholders come before the WHERE placeholders in the SQL.
-        let mut ordered = vec![Value::Integer(from), Value::Integer(width)];
-        ordered.extend(args);
-        let mut rows = stmt.query(rusqlite::params_from_iter(ordered.iter()))?;
-        while let Some(r) = rows.next()? {
-            let b: i64 = r.get(0)?;
-            let n: i64 = r.get(1)?;
-            let i = b.clamp(0, buckets - 1) as usize;
-            counts[i] += n as u64;
-        }
-        Ok(counts
-            .into_iter()
-            .enumerate()
-            .map(|(i, n)| (from + i as i64 * width, n))
-            .collect())
-    }
-
-    /// How often each value of `field` occurs in the matches, most first, then by value.
-    pub fn field_counts(
-        &self,
-        q: &Query,
-        field: Field,
-        limit: usize,
-    ) -> Result<Vec<(String, u64)>> {
-        self.field_counts_in(q, None, field, limit)
-    }
-
-    /// Values representable in a clause within the time range, independent of
-    /// the unfinished query, most frequent first. Number fields have none.
-    pub fn suggest_values(
-        &self,
-        field: Field,
-        path: Option<&str>,
-        prefix: &str,
-        range: Option<(Ts, Ts)>,
-    ) -> Result<Vec<String>> {
-        if field.is_numeric() {
-            return Ok(Vec::new());
-        }
-        let mut args = Vec::new();
-        let col = text_sql(field, path, &mut args);
-        // A short excerpt is sufficient for substring fields.
-        let value = if field.is_substring() {
-            format!("substr({col},1,96)")
-        } else {
-            col
-        };
-        // The value expression appears five times below; bind its parameters each time.
-        let value_args = args.clone();
-        let (w, wargs) = where_sql(&Query::default(), range);
-        let mut ordered = value_args.clone();
-        ordered.extend(wargs);
-        for _ in 0..5 {
-            ordered.extend(value_args.iter().cloned());
-        }
-        ordered.push(Value::Text(format!("{}%", like_escape(prefix))));
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT {value} AS v, COUNT(*) AS n FROM events e
-             WHERE {w} AND {value} <> '' AND instr({value}, '\"') = 0
-             AND instr({value}, char(10)) = 0 AND instr({value}, char(13)) = 0
-             AND {value} LIKE ? ESCAPE '\\'
-             GROUP BY 1 ORDER BY n DESC, 1 LIMIT 6"
-        ))?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(ordered.iter()), |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Keys under `parent` (a JSON path such as `$` or `$."options"`) in the
-    /// tool calls within the time range, optionally of one tool, most frequent
-    /// first. Only keys a query path can name are returned.
-    pub fn suggest_input_keys(
-        &self,
-        tool: Option<&str>,
-        parent: &str,
-        prefix: &str,
-        range: Option<(Ts, Ts)>,
-    ) -> Result<Vec<String>> {
-        let (w, wargs) = where_sql(&Query::default(), range);
-        let mut args = vec![Value::Text(parent.to_string())];
-        args.extend(wargs);
-        let tool_sql = match tool {
-            Some(t) => {
-                args.push(Value::Text(t.to_string()));
-                "AND e.tool = ?"
-            }
-            None => "",
-        };
-        args.push(Value::Text(format!("{}%", like_escape(prefix))));
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT j.key, COUNT(*) AS n FROM events e, json_each(e.input, ?) j
-             WHERE {w} AND e.kind = 'tool_use' {tool_sql}
-             AND typeof(j.key) = 'text' AND j.key LIKE ? ESCAPE '\\'
-             GROUP BY 1 ORDER BY n DESC, 1 LIMIT 40"
-        ))?;
-        let keys = stmt
-            .query_map(rusqlite::params_from_iter(args.iter()), |r| {
-                r.get::<_, String>(0)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(keys
-            .into_iter()
-            .filter(|k| {
-                !k.is_empty()
-                    && k.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-            })
-            .take(8)
-            .collect())
-    }
-
-    pub fn field_counts_in(
-        &self,
-        q: &Query,
-        range: Option<(Ts, Ts)>,
-        field: Field,
-        limit: usize,
-    ) -> Result<Vec<(String, u64)>> {
-        Ok(self
-            .facet(q, range, field, Some(limit))?
-            .into_iter()
-            .map(|v| (v.value, v.count))
-            .collect())
-    }
-
-    /// Each value of a text field in the matches with its count and the output
-    /// tokens of the matching responses that carry it. Sorted by count, then by
-    /// value, never by tokens. `None` lists every value.
-    pub fn facet(
-        &self,
-        q: &Query,
-        range: Option<(Ts, Ts)>,
-        field: Field,
-        limit: Option<usize>,
-    ) -> Result<Vec<FacetValue>> {
-        let (w, mut args) = where_sql(q, range);
-        let col = field.column();
-        // A negative LIMIT is no limit in SQLite.
-        args.push(Value::Integer(limit.map_or(-1, |n| n as i64)));
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT e.{col}, COUNT(*) AS n, coalesce(SUM(e.usage_output), 0) FROM events e
-             WHERE {w} AND e.{col} IS NOT NULL
-             GROUP BY e.{col} ORDER BY n DESC, e.{col} ASC LIMIT ?"
-        ))?;
-        let out = stmt
-            .query_map(rusqlite::params_from_iter(args.iter()), |r| {
-                Ok(FacetValue {
-                    value: r.get(0)?,
-                    count: r.get::<_, i64>(1)? as u64,
-                    output_tokens: r.get::<_, i64>(2)? as u64,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(out)
-    }
-
-    /// How many different values a text field has in the matches.
-    pub fn distinct_values(&self, q: &Query, range: Option<(Ts, Ts)>, field: Field) -> Result<u64> {
-        let (w, args) = where_sql(q, range);
-        let col = field.column();
-        Ok(self.conn.query_row(
-            &format!("SELECT COUNT(DISTINCT e.{col}) FROM events e WHERE {w}"),
-            rusqlite::params_from_iter(args.iter()),
-            |r| r.get::<_, i64>(0),
-        )? as u64)
-    }
+/// Event counts in equal slices of time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Histogram {
+    pub step: i64,
+    /// Each slice's start and count, without gaps. Slices start at multiples of
+    /// the step, as KQL's `bin` defines them.
+    pub bars: Vec<(Ts, u64)>,
 }
 
 /// One value in a field's counts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FacetValue {
     pub value: String,
     pub count: u64,
@@ -466,436 +117,337 @@ pub struct FacetValue {
     pub output_tokens: u64,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::index::tests::indexed_fixtures;
+/// Where an event is in the transcripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventLine {
+    pub session: String,
+    pub file: String,
+    pub line: u32,
+}
 
-    fn q(s: &str) -> Query {
-        parse_query(s).unwrap()
-    }
+/// Widths a histogram slice can have, in milliseconds. Longer ones double.
+const STEPS: [i64; 28] = [
+    1,
+    2,
+    5,
+    10,
+    20,
+    50,
+    100,
+    200,
+    500,
+    1_000,
+    2_000,
+    5_000,
+    10_000,
+    15_000,
+    30_000,
+    60_000,
+    2 * 60_000,
+    5 * 60_000,
+    10 * 60_000,
+    15 * 60_000,
+    30 * 60_000,
+    3_600_000,
+    2 * 3_600_000,
+    3 * 3_600_000,
+    6 * 3_600_000,
+    12 * 3_600_000,
+    86_400_000,
+    7 * 86_400_000,
+];
 
-    fn total(index: &Index, s: &str) -> u64 {
-        index.search(&q(s), None, 0, 0).unwrap().total
-    }
+/// 0001-01-01, where `bin` starts to count.
+const BIN_ORIGIN: Ts = -62_135_596_800_000;
 
-    /// One session with a failed Bash call the user approved, a long Write, and
-    /// a version and branch change on its last line.
-    fn indexed_session() -> (tempfile::TempDir, Index) {
-        let line = |n: u32, typ: &str, ts: &str, version: &str, branch: &str, body: &str| {
-            format!(
-                r#"{{"type":"{typ}","uuid":"u{n}","timestamp":"2026-11-05T09:00:{ts}.000Z","cwd":"/w","sessionId":"s-t","version":"{version}","gitBranch":"{branch}",{body}}}"#
-            )
-        };
-        let usage = |out: u32| {
-            format!(
-                r#""usage":{{"input_tokens":3,"cache_creation_input_tokens":40,"cache_read_input_tokens":500,"output_tokens":{out},"output_tokens_details":{{"thinking_tokens":7}}}}"#
-            )
-        };
-        let long = "x".repeat(5000);
-        let lines = [
-            line(
-                1,
-                "user",
-                "00",
-                "2.1.317",
-                "main",
-                r#""message":{"role":"user","content":"Run the tests"},"origin":{"kind":"human"}"#,
-            ),
-            line(
-                2,
-                "assistant",
-                "01",
-                "2.1.317",
-                "main",
-                &format!(
-                    r#""message":{{"model":"m-1","id":"msg_a","role":"assistant","content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"cargo test -p core","timeout":5000,"run_in_background":false}}}}],"stop_reason":"tool_use",{}}}"#,
-                    usage(90)
-                ),
-            ),
-            line(
-                3,
-                "user",
-                "04",
-                "2.1.317",
-                "main",
-                r#""message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"error: 3 failed","is_error":true}]},"permissionDecision":{"decision":"accept","source":"user_temporary"}"#,
-            ),
-            line(
-                4,
-                "assistant",
-                "05",
-                "2.1.317",
-                "main",
-                &format!(
-                    r#""message":{{"model":"m-1","id":"msg_b","role":"assistant","content":[{{"type":"tool_use","id":"t2","name":"Write","input":{{"file_path":"/w/src/parse_x.rs","content":"{long}"}}}}],"stop_reason":"tool_use",{}}}"#,
-                    usage(4000)
-                ),
-            ),
-            line(
-                5,
-                "user",
-                "06",
-                "2.1.317",
-                "main",
-                r#""message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]},"permissionDecision":{"decision":"accept","source":"config"}"#,
-            ),
-            line(
-                6,
-                "assistant",
-                "40",
-                "2.1.318",
-                "dev",
-                &format!(
-                    r#""message":{{"model":"m-1","id":"msg_c","role":"assistant","content":[{{"type":"text","text":"Three tests fail."}}],"stop_reason":"end_turn",{}}}"#,
-                    usage(150)
-                ),
-            ),
-        ];
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("projects").join("-w");
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(project.join("s-t.jsonl"), lines.join("\n")).unwrap();
-        let mut index = Index::open_in_memory().unwrap();
-        index
-            .update(
-                &dir.path().join("projects"),
-                &std::sync::atomic::AtomicBool::new(false),
-                &|_| {},
-            )
-            .unwrap();
-        (dir, index)
-    }
+fn bin(ts: Ts, step: i64) -> Ts {
+    ts - (ts - BIN_ORIGIN).rem_euclid(step)
+}
 
-    #[test]
-    fn call_result_and_response_facts() {
-        let (_dir, index) = indexed_session();
-        assert_eq!(total(&index, "kind:response"), 3, "the session parsed");
-        // Call facts sit on the call's row and its result's row.
-        assert_eq!(total(&index, "is_error:true"), 2);
-        assert_eq!(total(&index, "is_error:true kind:tool_use tool:Bash"), 1);
-        assert_eq!(total(&index, "is_error:false"), 2);
-        assert_eq!(total(&index, "permission:user"), 2);
-        assert_eq!(total(&index, "permission:config tool:Write"), 2);
-        assert_eq!(total(&index, "stop_reason:end_turn"), 1);
-        assert_eq!(total(&index, "stop_reason:tool_use"), 2);
-        assert_eq!(total(&index, "version:2.1.318"), 1);
-        assert_eq!(total(&index, "branch:dev"), 1);
-        assert_eq!(total(&index, "branch:main"), total(&index, "") - 1);
-    }
+/// The narrowest step that covers the span with at most `max` slices, and how
+/// many slices that takes.
+fn slices((from, to): (Ts, Ts), max: usize) -> (i64, usize) {
+    let count = |step: i64| ((bin(to, step) - bin(from, step)) / step + 1) as usize;
+    let longer = std::iter::successors(STEPS.last().copied(), |s| s.checked_mul(2)).skip(1);
+    let step = STEPS
+        .into_iter()
+        .chain(longer)
+        .find(|s| count(*s) <= max.max(2))
+        .unwrap_or(1);
+    (step, count(step))
+}
 
-    #[test]
-    fn number_comparisons() {
-        let (_dir, index) = indexed_session();
-        assert_eq!(total(&index, "duration:>=3s kind:tool_use"), 1);
-        assert_eq!(total(&index, "duration:3000"), 2);
-        assert_eq!(total(&index, "duration:<2s"), 2, "the Write and its result");
-        assert_eq!(total(&index, "result_chars:>10"), 2);
-        assert_eq!(total(&index, "result_chars:2 kind:tool_result"), 1);
-        assert_eq!(total(&index, "usage.output:>=4k"), 1);
-        assert_eq!(total(&index, "usage.output:>100"), 2);
-        assert_eq!(total(&index, "usage.cache_read:500"), 3);
-        assert_eq!(total(&index, "usage.thinking:7"), 3);
-        assert_eq!(total(&index, "usage.input:<3"), 0);
-        // A missing number never matches, and NOT of it does.
-        assert_eq!(
-            total(&index, "NOT usage.output:>0"),
-            total(&index, "NOT kind:response")
-        );
-    }
-
-    #[test]
-    fn input_paths_and_clipping() {
-        let (_dir, index) = indexed_session();
-        assert_eq!(total(&index, "input.command:*cargo*"), 1);
-        assert_eq!(total(&index, "input.command:cargo*"), 1);
-        assert_eq!(total(&index, "input.command:Cargo*"), 0, "with case");
-        assert_eq!(total(&index, "input.command:cargo"), 0, "the whole value");
-        assert_eq!(total(&index, r#"input.command:="cargo test -p core""#), 1);
-        assert_eq!(total(&index, "input.timeout:5000"), 1);
-        assert_eq!(total(&index, "input.timeout:>4k"), 1);
-        assert_eq!(
-            total(&index, "input.command:>1"),
-            0,
-            "strings are not numbers"
-        );
-        assert_eq!(total(&index, "input.run_in_background:false"), 1);
-        assert_eq!(total(&index, "input:*parse_x*"), 1);
-        assert_eq!(total(&index, "input.content:x*"), 1);
-        let stored: i64 = index
-            .conn
-            .query_row(
-                "SELECT length(json_extract(input, '$.content')) FROM events WHERE tool = 'Write' AND kind = 'tool_use'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(stored, 2000, "long strings are clipped");
-        let keys = index
-            .suggest_input_keys(Some("Bash"), "$", "", None)
-            .unwrap();
-        assert_eq!(keys, ["command", "run_in_background", "timeout"]);
-        assert_eq!(
-            index.suggest_input_keys(None, "$", "f", None).unwrap(),
-            ["file_path"]
-        );
-        assert_eq!(
-            index
-                .suggest_values(Field::Input, Some(r#"$."command""#), "car", None)
-                .unwrap(),
-            ["cargo test -p core"]
-        );
-        assert!(
-            index
-                .suggest_values(Field::Duration, None, "", None)
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn wildcards_anywhere() {
-        let (_dir, index) = indexed_session();
-        assert_eq!(total(&index, "target:*parse*.rs"), 2);
-        assert_eq!(total(&index, "target:*PARSE*.RS"), 2, "target ignores case");
-        assert_eq!(total(&index, "target:*parse*.r"), 0, "anchored at the end");
-        assert_eq!(total(&index, "target:/w/*"), 2);
-        assert_eq!(total(&index, "target:*parse_x*"), 2);
-        assert_eq!(total(&index, "target:*parse%x*"), 0, "% is literal");
-        assert_eq!(total(&index, "target:*parse?x*"), 0, "? is literal");
-        assert_eq!(total(&index, "tool:*a*"), 2, "Bash only");
-        assert_eq!(total(&index, "tool:B*h"), 2);
-        assert_eq!(total(&index, "tool:b*"), 0);
-        assert_eq!(total(&index, "tool:*"), 4);
-        assert_eq!(total(&index, "*tests*"), 2, "bare text, anchored");
-        assert_eq!(total(&index, "Three*"), 1);
-        assert_eq!(total(&index, "target:=/w/src/parse_x.rs"), 2);
-        assert_eq!(total(&index, "target:=/W/src/parse_x.rs"), 0);
-    }
-
-    #[test]
-    fn facets_carry_output_tokens_but_sort_by_count() {
-        let (_dir, index) = indexed_session();
-        let all = Query::default();
-        let models = index.facet(&all, None, Field::Model, None).unwrap();
-        assert_eq!(
-            models,
-            [FacetValue {
-                value: "m-1".into(),
-                count: 5,
-                output_tokens: 90 + 4000 + 150
-            }]
-        );
-        let kinds = index.facet(&all, None, Field::Kind, None).unwrap();
-        assert_eq!(
-            kinds.iter().map(|v| v.value.as_str()).collect::<Vec<_>>(),
-            ["response", "tool_result", "tool_use", "user"]
-        );
-        assert_eq!(kinds[0].output_tokens, 4240);
-        assert_eq!(kinds[1].output_tokens, 0);
-        let targets = index.facet(&all, None, Field::Target, Some(1)).unwrap();
-        assert_eq!(targets.len(), 1);
-        assert_eq!(index.distinct_values(&all, None, Field::Target).unwrap(), 2);
-    }
-
-    #[test]
-    fn suggestions_match_the_field_prefix_and_range() {
-        let index = indexed_fixtures();
-        let tools = index
-            .suggest_values(Field::Tool, None, "rea", None)
-            .unwrap();
-        assert!(tools.iter().any(|t| t == "Read"));
-        assert!(
-            index
-                .suggest_values(Field::Tool, None, "%", None)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(
-            index
-                .suggest_values(Field::Tool, None, "", Some((0, 1)))
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            index
-                .suggest_values(Field::Kind, None, "tool_u", None)
-                .unwrap(),
-            ["tool_use"]
-        );
-        assert!(
-            !index
-                .suggest_values(Field::Session, None, "", None)
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn search_by_tool() {
-        let index = indexed_fixtures();
-        assert_eq!(total(&index, "tool:Read kind:tool_use"), 7);
-        assert_eq!(total(&index, "tool:Read kind:tool_result"), 7);
-        assert_eq!(
-            total(&index, "tool:read kind:tool_use"),
-            0,
-            "field values match exactly"
-        );
-    }
-
-    #[test]
-    fn and_binds_before_or_and_range_applies_to_both() {
-        let index = indexed_fixtures();
-        let s = "tool:Read AND kind:tool_use OR kind:tool_result NOT tool:Read";
-        let expected = 7 + total(&index, "kind:tool_result NOT tool:Read");
-        assert_eq!(total(&index, s), expected);
-        assert_eq!(index.search(&q(s), Some((0, 0)), 0, 0).unwrap().total, 0);
-        assert_eq!(
-            total(&index, "tool:Read OR tool:Read"),
-            total(&index, "tool:Read")
-        );
-    }
-
-    #[test]
-    fn prefix_match() {
-        let index = indexed_fixtures();
-        assert_eq!(total(&index, "tool:Re* kind:tool_use"), 7);
-    }
-
-    #[test]
-    fn not_excludes() {
-        let index = indexed_fixtures();
-        let all = total(&index, "kind:tool_use");
-        assert_eq!(total(&index, "NOT tool:Read kind:tool_use"), all - 7);
-    }
-
-    #[test]
-    fn bare_value_matches_text_or_target_ignoring_case() {
-        let index = indexed_fixtures();
-        let n = total(&index, "LEXER.RS");
-        assert!(n > 0);
-        assert_eq!(n, total(&index, "lexer.rs"));
-        assert_eq!(total(&index, "100%"), 0, "% is literal, not a wildcard");
-    }
-
-    #[test]
-    fn agent_and_origin_fields() {
-        let index = indexed_fixtures();
-        assert_eq!(
-            total(&index, "agent_type:code-reviewer kind:tool_use tool:Read"),
-            2
-        );
-        assert_eq!(total(&index, "origin:coordinator"), 1);
-        assert_eq!(
-            total(
-                &index,
-                "project:-work-alpha session:s-worktree kind:response"
-            ),
-            3
-        );
-    }
-
-    #[test]
-    fn rows_point_to_lines() {
-        let index = indexed_fixtures();
-        let r = index
-            .search(&q("tool:Read kind:tool_use"), None, 3, 0)
-            .unwrap();
-        assert_eq!(r.rows.len(), 3);
-        assert!(
-            r.rows
-                .windows(2)
-                .all(|w| (w[0].ts, w[0].id) <= (w[1].ts, w[1].id))
-        );
-        let row = &r.rows[0];
-        let text = std::fs::read_to_string(&row.file).unwrap();
-        let line = text.lines().nth(row.line as usize - 1).unwrap();
-        assert!(line.contains(r#""name":"Read""#), "{line}");
-        let page2 = index
-            .search(&q("tool:Read kind:tool_use"), None, 3, 3)
-            .unwrap();
-        assert_ne!(page2.rows[0].id, row.id);
-    }
-
-    #[test]
-    fn continuing_search_preserves_ties_and_filters() {
-        let index = indexed_fixtures();
-        let query = q("NOT kind:user");
-        let all = index.search(&query, None, 10000, 0).unwrap().rows;
-        let range = Some((all[1].ts, all[all.len() - 2].ts));
-        let expected = index.search(&query, range, 10000, 0).unwrap().rows;
-        assert!(expected.windows(2).any(|w| w[0].ts == w[1].ts));
-        let mut loaded = index.search(&query, range, 1, 0).unwrap().rows;
-        for _ in 0..expected.len() {
-            let last = loaded.last().unwrap();
-            let more = index
-                .search_after(&query, range, (last.ts, last.id), 1)
-                .unwrap();
-            loaded.extend(more);
-        }
-        assert_eq!(loaded, expected);
-    }
-
-    #[test]
-    fn range_narrows() {
-        let index = indexed_fixtures();
-        let all = index.search(&q("kind:user"), None, 1000, 0).unwrap();
-        let mid = all.rows[all.rows.len() / 2].ts;
-        let first = all.rows[0].ts;
-        let some = index
-            .search(&q("kind:user"), Some((first, mid)), 1000, 0)
-            .unwrap();
-        assert!(some.total < all.total && some.total > 0);
-        assert!(some.rows.iter().all(|r| r.ts >= first && r.ts <= mid));
-    }
-
-    #[test]
-    fn histogram_buckets_sum_to_total() {
-        let index = indexed_fixtures();
-        let h = index.histogram(&q("kind:tool_use"), None, 10).unwrap();
-        assert_eq!(h.len(), 10);
-        assert_eq!(
-            h.iter().map(|b| b.1).sum::<u64>(),
-            total(&index, "kind:tool_use")
-        );
-        assert!(h.windows(2).all(|w| w[0].0 < w[1].0));
-        assert!(
-            index
-                .histogram(&q("tool:NoSuchTool"), None, 10)
-                .unwrap()
-                .iter()
-                .all(|b| b.1 == 0)
-        );
-    }
-
-    #[test]
-    fn discover_counts_cover_all_pages_in_range() {
-        let index = indexed_fixtures();
-        let query = q("kind:tool_use");
-        let all = index.search(&query, None, 1000, 0).unwrap();
-        assert!(all.rows.iter().any(|r| r.duration_ms.is_some()));
-        let span = Some((all.rows[0].ts, all.rows[all.rows.len() / 2].ts));
-        let page = index.search(&query, span, 1, 0).unwrap();
-        let counts = index
-            .field_counts_in(&query, span, Field::Session, 1000)
-            .unwrap();
-        assert!(page.total < all.total && page.total > 1);
-        assert_eq!(counts.len() as u64, page.runs);
-        assert_eq!(counts.iter().map(|c| c.1).sum::<u64>(), page.total);
-    }
-
-    #[test]
-    fn field_counts_sorted() {
-        let index = indexed_fixtures();
-        let c = index
-            .field_counts(&q("kind:tool_use"), Field::Tool, 3)
-            .unwrap();
-        assert_eq!(c.len(), 3);
-        assert_eq!(c[0], ("Agent".to_string(), 9));
-        assert_eq!(c[1], ("Read".to_string(), 7));
-        assert!(
-            c.windows(2)
-                .all(|w| w[0].1 > w[1].1 || (w[0].1 == w[1].1 && w[0].0 < w[1].0))
-        );
+fn sql_error(e: rusqlite::Error) -> SearchError {
+    let rusqlite::Error::SqliteFailure(code, message) = &e else {
+        return SearchError::Index(e.into());
+    };
+    match code.code {
+        rusqlite::ErrorCode::OperationInterrupted => SearchError::Stopped,
+        _ if message.as_deref() == Some("integer overflow") => SearchError::Value,
+        _ => SearchError::Index(e.into()),
     }
 }
+
+fn wrong_type(col: usize, name: &str, value: ValueRef) -> rusqlite::Error {
+    rusqlite::Error::InvalidColumnType(col, name.to_string(), value.data_type())
+}
+
+/// Reads a value as the type KayCue says its column has.
+fn cell(row: &SqlRow, col: usize, column: &ResultColumn) -> rusqlite::Result<Cell> {
+    let value = row.get_ref(col)?;
+    let wrong = || wrong_type(col, &column.name, value);
+    Ok(match (column.ty, value) {
+        (_, ValueRef::Null) => Cell::Null,
+        (ScalarType::Bool, ValueRef::Integer(n)) => Cell::Bool(n != 0),
+        (ScalarType::Long, ValueRef::Integer(n)) => Cell::Long(n),
+        (ScalarType::Timespan, ValueRef::Integer(n)) => Cell::Span(n),
+        (ScalarType::Real, ValueRef::Real(n)) => Cell::Real(n),
+        (ScalarType::DateTime, ValueRef::Text(_)) => {
+            let time = chrono::DateTime::parse_from_rfc3339(value.as_str()?);
+            Cell::Time(time.map_err(|_| wrong())?.timestamp_millis())
+        }
+        (ScalarType::Dynamic, ValueRef::Text(_)) => Cell::Json(value.as_str()?.to_string()),
+        (ScalarType::String, ValueRef::Text(_)) => Cell::Text(value.as_str()?.to_string()),
+        _ => return Err(wrong()),
+    })
+}
+
+/// Reads the index for one search. A new search or the time limit stops it, even
+/// in the middle of a slow query.
+pub struct Search<'a> {
+    index: &'a mut Index,
+    /// Why to stop now, if anything says so.
+    ended: Arc<dyn Fn() -> Option<SearchError> + Send + Sync>,
+}
+
+impl Drop for Search<'_> {
+    fn drop(&mut self) {
+        // The connection also writes the index, which nothing here may stop.
+        let _ = self.index.conn.progress_handler(0, None::<fn() -> bool>);
+    }
+}
+
+impl Index {
+    /// Starts a search. Setting `stop` ends it with [`SearchError::Stopped`], and
+    /// `limit` is the time for all of its queries together.
+    pub fn start_search(&mut self, stop: Arc<AtomicBool>, limit: Duration) -> Result<Search<'_>> {
+        let started = Instant::now();
+        let ended = Arc::new(move || {
+            if stop.load(Ordering::Relaxed) {
+                Some(SearchError::Stopped)
+            } else if started.elapsed() >= limit {
+                Some(SearchError::TimedOut)
+            } else {
+                None
+            }
+        });
+        let check = ended.clone();
+        self.conn
+            .progress_handler(STOP_CHECK, Some(move || check().is_some()))
+            .map_err(sql_error)?;
+        Ok(Search { index: self, ended })
+    }
+
+    /// The transcript line of an event, by the `id` of a result row.
+    pub fn event_line(&self, id: i64) -> crate::index::Result<Option<EventLine>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT session_id, path, line FROM events WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok(EventLine {
+                        session: r.get(0)?,
+                        file: r.get(1)?,
+                        line: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+}
+
+impl Search<'_> {
+    /// Runs a KQL query and reads its rows, without the first `skip`.
+    fn run(&self, kql: &str, skip: usize) -> Result<(Vec<ResultColumn>, Vec<Vec<Cell>>)> {
+        if let Some(e) = (self.ended)() {
+            return Err(e);
+        }
+        let compiled = schema::compile(kql).map_err(SearchError::Query)?;
+        let columns = compiled.columns;
+        let params = compiled.params.into_iter().map(|p| match p {
+            kaycue::Value::Bool(v) => rusqlite::types::Value::Integer(v.into()),
+            kaycue::Value::Long(v) => rusqlite::types::Value::Integer(v),
+            kaycue::Value::Real(v) => rusqlite::types::Value::Real(v),
+            kaycue::Value::String(v) => rusqlite::types::Value::Text(v),
+        });
+        let read = || -> rusqlite::Result<Vec<Vec<Cell>>> {
+            let mut stmt = self.index.conn.prepare(&compiled.sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+            let mut out = Vec::new();
+            let mut n = 0;
+            while let Some(row) = rows.next()? {
+                n += 1;
+                if n > skip {
+                    out.push(
+                        columns
+                            .iter()
+                            .enumerate()
+                            .map(|(i, c)| cell(row, i, c))
+                            .collect::<rusqlite::Result<_>>()?,
+                    );
+                }
+            }
+            Ok(out)
+        };
+        let rows = read().map_err(|e| self.error(e))?;
+        Ok((columns, rows))
+    }
+
+    fn error(&self, e: rusqlite::Error) -> SearchError {
+        match sql_error(e) {
+            SearchError::Stopped => (self.ended)().unwrap_or(SearchError::Stopped),
+            e => e,
+        }
+    }
+
+    /// The next `limit` rows after those already read. Events without an order
+    /// of the user's own continue from the last one's time and id. Any other
+    /// result is read again up to the new end, because KQL has no step that
+    /// skips rows.
+    pub fn rows(&self, q: &Query, read: &[Row], limit: usize) -> Result<Vec<Row>> {
+        let col = |name: &str| q.columns().iter().position(|c| c.name == name);
+        let id = col("id").filter(|_| q.opens());
+        let last = read.last().filter(|_| q.continues()).and_then(|row| {
+            match (&row.cells[col("ts")?], row.event) {
+                (Cell::Time(ts), Some(id)) => Some((datetime(*ts), id)),
+                _ => None,
+            }
+        });
+        let (steps, skip) = match last {
+            Some((ts, id)) => (
+                format!("| where ts >= {ts} and (ts > {ts} or id > {id})\n| take {limit}"),
+                0,
+            ),
+            None => (format!("| take {}", read.len() + limit), read.len()),
+        };
+        let (_, rows) = self.run(&q.then(&steps), skip)?;
+        Ok(rows
+            .into_iter()
+            .map(|cells| Row {
+                event: id.and_then(|i| match cells[i] {
+                    Cell::Long(n) => Some(n),
+                    _ => None,
+                }),
+                cells,
+            })
+            .collect())
+    }
+
+    pub fn summary(&self, q: &Query) -> Result<Summary> {
+        let runs = q.keeps("session");
+        let time = q.has_time();
+        let mut step = String::from("| summarize rows = count()");
+        if runs {
+            step.push_str(", runs = dcount(session)");
+        }
+        if time {
+            step.push_str(", first_ts = min(ts), last_ts = max(ts)");
+        }
+        let (_, rows) = self.run(&q.then(&step), 0)?;
+        let cells = rows.first().map_or(&[][..], |r| &r[..]);
+        let count = |i: usize| match cells.get(i) {
+            Some(Cell::Long(n)) => *n as u64,
+            _ => 0,
+        };
+        let at = 1 + usize::from(runs);
+        Ok(Summary {
+            rows: count(0),
+            runs: runs.then(|| count(1)),
+            span: match (time, cells.get(at), cells.get(at + 1)) {
+                (true, Some(Cell::Time(a)), Some(Cell::Time(b))) => Some((*a, *b)),
+                _ => None,
+            },
+        })
+    }
+
+    /// Counts over `span` in at most `max` slices. `None` when the result has no
+    /// events with a time to count.
+    pub fn histogram(&self, q: &Query, span: (Ts, Ts), max: usize) -> Result<Option<Histogram>> {
+        if !q.has_time() {
+            return Ok(None);
+        }
+        let (step, n) = slices(span, max);
+        let first = bin(span.0, step);
+        let mut bars: Vec<(Ts, u64)> = (0..n).map(|i| (first + i as i64 * step, 0)).collect();
+        let (_, rows) = self.run(
+            &q.then(&format!(
+                "| summarize events = count() by slice = bin(ts, {step}ms)"
+            )),
+            0,
+        )?;
+        for row in rows {
+            if let [Cell::Time(ts), Cell::Long(count)] = row[..]
+                && let Some(bar) = bars.get_mut(((ts - first) / step) as usize)
+            {
+                bar.1 += count as u64;
+            }
+        }
+        Ok(Some(Histogram { step, bars }))
+    }
+
+    /// Each value of a text column in the result, with its count and the output
+    /// tokens of the responses that carry it. Sorted by count, then by value,
+    /// never by tokens. `None` when the result cannot be counted by the column.
+    pub fn facet(&self, q: &Query, column: &str, limit: usize) -> Result<Option<Vec<FacetValue>>> {
+        if !q.has_field(column) {
+            return Ok(None);
+        }
+        let tokens = if q.keeps("usage_output") {
+            ", output_tokens = sum(usage_output)"
+        } else {
+            ""
+        };
+        let (_, rows) = self.run(
+            &q.then(&format!(
+                "| where isnotnull({column})\n\
+                 | summarize events = count(){tokens} by {column}\n\
+                 | sort by events desc, {column} asc\n| take {limit}"
+            )),
+            0,
+        )?;
+        Ok(Some(
+            rows.into_iter()
+                .filter_map(|row| match (&row[0], &row[1], row.get(2)) {
+                    (Cell::Text(value), Cell::Long(count), tokens) => Some(FacetValue {
+                        value: value.clone(),
+                        count: *count as u64,
+                        output_tokens: match tokens {
+                            Some(Cell::Long(n)) => *n as u64,
+                            _ => 0,
+                        },
+                    }),
+                    _ => None,
+                })
+                .collect(),
+        ))
+    }
+
+    /// How many different values a text column has in the result.
+    pub fn distinct(&self, q: &Query, column: &str) -> Result<Option<u64>> {
+        if !q.has_field(column) {
+            return Ok(None);
+        }
+        let (_, rows) = self.run(
+            &q.then(&format!("| summarize different = dcount({column})")),
+            0,
+        )?;
+        Ok(match rows.first().map(|r| &r[..]) {
+            Some([Cell::Long(n)]) => Some(*n as u64),
+            _ => None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

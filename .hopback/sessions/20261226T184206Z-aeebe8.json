@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "20261226T184206Z-aeebe8",
+  "project_id": "b962cd9c-f288-48ce-b657-fb99a8cf26b4",
+  "role": "build",
+  "agent": "claude-code",
+  "native_session_id": "34451c02-4ec1-5fb2-a0f8-649e1225ecc8",
+  "status": "active",
+  "launched": false,
+  "started_at": "2026-12-26T18:42:06.577644435Z"
+}
