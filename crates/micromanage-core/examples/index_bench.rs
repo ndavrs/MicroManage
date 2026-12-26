@@ -102,23 +102,48 @@ fn main() {
     }
     println!("flags: {kinds:?}");
 
-    let t = Instant::now();
-    let q = Query::new("Events | where tool == 'Read'", None).expect("query");
-    let search = index
-        .start_search(Default::default(), Duration::from_secs(60))
-        .expect("search");
-    let rows = search.rows(&q, &[], 100).expect("rows");
-    let all = search.summary(&q).expect("summary");
-    let h = search
-        .histogram(&q, all.span.unwrap_or_default(), 60)
-        .expect("histogram");
-    let f = search.facet(&q, "agent_type", 10).expect("field counts");
-    println!(
-        "search tool Read: {} of {} rows, {} histogram slices, {} agent types, in {:.3} s",
-        rows.len(),
-        all.rows,
-        h.map_or(0, |h| h.bars.len()),
-        f.map_or(0, |f| f.len()),
-        t.elapsed().as_secs_f64()
-    );
+    // What the Search page reads for a query.
+    let fields = [
+        "agent_type",
+        "tool",
+        "model",
+        "kind",
+        "project",
+        "origin",
+        "session",
+        "target",
+        "is_error",
+        "permission",
+        "stop_reason",
+        "branch",
+        "version",
+    ];
+    for kql in [
+        "Events",
+        "Events | where tool == 'Read'",
+        "Events | where text contains 'fix' or input.command contains 'cargo'",
+        "Events | sort by duration desc",
+        "Events | summarize count() by tool",
+    ] {
+        let t = Instant::now();
+        let q = Query::new(kql, None).expect("query");
+        let search = index
+            .start_search(Default::default(), Duration::from_secs(60))
+            .expect("search");
+        let rows = search.rows(&q, &[], 100).expect("rows");
+        let first = t.elapsed().as_secs_f64();
+        let all = search.summary(&q).expect("summary");
+        search
+            .histogram(&q, all.span.unwrap_or_default(), 60)
+            .expect("histogram");
+        for field in fields {
+            search.facet(&q, field, 7).expect("field counts");
+        }
+        println!(
+            "{kql}: {} of {} rows in {first:.3} s, with every count in {:.3} s",
+            rows.len(),
+            all.rows,
+            t.elapsed().as_secs_f64()
+        );
+    }
 }

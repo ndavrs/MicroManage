@@ -10,7 +10,9 @@ use gpui::{
     App, Bounds, Context, Entity, EventEmitter, Focusable, MouseButton, Pixels, Subscription, Task,
     Window, canvas, div, fill, point, prelude::*, px, size,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{
+    Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp,
+};
 use micromanage_core::search::{self, Diagnostic, Hover, START, Suggestions};
 use micromanage_core::time::Ts;
 use rust_i18n::t;
@@ -69,12 +71,18 @@ pub struct QueryBar {
 
 impl EventEmitter<Submitted> for QueryBar {}
 
-/// The errors worth marking while the user types: not one at the cursor, where
-/// the text is still being written.
-fn marked(errors: Vec<Diagnostic>, cursor: usize) -> Vec<Diagnostic> {
+/// The errors worth marking while the user types: not one at the cursor, or with
+/// only spaces before it, where the text is still being written.
+fn marked(errors: Vec<Diagnostic>, text: &str, cursor: usize) -> Vec<Diagnostic> {
+    let writing = |span: Range<usize>| {
+        span.contains(&cursor)
+            || text
+                .get(span.end..cursor)
+                .is_some_and(|between| between.trim().is_empty())
+    };
     errors
         .into_iter()
-        .filter(|e| !(e.span.start..=e.span.end).contains(&cursor))
+        .filter(|e| !writing(e.span.start..e.span.end))
         .collect()
 }
 
@@ -158,7 +166,11 @@ impl QueryBar {
 
     fn check(&mut self, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
-        self.errors = marked(search::check(&input.value()), input.cursor());
+        self.errors = marked(
+            search::check(&input.value()),
+            &input.value(),
+            input.cursor(),
+        );
         self.hint = None;
         cx.notify();
     }
@@ -232,24 +244,15 @@ impl QueryBar {
         cx.notify();
     }
 
-    /// Returns true when the key was for the suggestions.
-    fn key(&mut self, e: &gpui::KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if e.keystroke.modifiers != Default::default() {
-            return false;
-        }
-        let key = e.keystroke.key.as_str();
+    /// Moves through the suggestions. Down also asks for them when there are none.
+    fn move_by(&mut self, by: isize, cx: &mut Context<Self>) {
         let n = self.menu.found.items.len();
-        let current = self.menu.selected;
-        match key {
-            "escape" if self.menu.open() => self.dismiss(cx),
-            // Asks for suggestions without typing.
-            "down" if n == 0 => self.suggest(cx),
-            "down" => self.select(current.map_or(0, |i| (i + 1) % n), cx),
-            "up" if n > 0 => self.select(current.map_or(n - 1, |i| (i + n - 1) % n), cx),
-            "tab" if n > 0 => self.accept(current.unwrap_or(0), w, cx),
-            _ => return false,
+        match (n, self.menu.selected) {
+            (0, _) if by > 0 => self.suggest(cx),
+            (0, _) => {}
+            (_, None) => self.select(if by > 0 { 0 } else { n - 1 }, cx),
+            (_, Some(i)) => self.select((i + n).saturating_add_signed(by) % n, cx),
         }
-        true
     }
 
     /// Explains the error or the word at the pointer.
@@ -398,10 +401,25 @@ impl Render for QueryBar {
             .w_full()
             .child(Input::new(&self.input))
             .child(self.underlines(cx))
-            .capture_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
-                if s.key(e, w, cx) {
-                    cx.stop_propagation();
-                    w.prevent_default();
+            // The input turns these keys into actions, which come before key events.
+            .capture_action(cx.listener(|s, _: &MoveDown, _, cx| {
+                s.move_by(1, cx);
+                cx.stop_propagation()
+            }))
+            .capture_action(cx.listener(|s, _: &MoveUp, _, cx| {
+                s.move_by(-1, cx);
+                cx.stop_propagation()
+            }))
+            .capture_action(cx.listener(|s, _: &IndentInline, w, cx| {
+                if !s.menu.found.items.is_empty() {
+                    s.accept(s.menu.selected.unwrap_or(0), w, cx);
+                    cx.stop_propagation()
+                }
+            }))
+            .capture_action(cx.listener(|s, _: &Escape, _, cx| {
+                if s.menu.open() {
+                    s.dismiss(cx);
+                    cx.stop_propagation()
                 }
             }))
             .on_mouse_move(
@@ -432,10 +450,14 @@ mod tests {
         let text = "Events | where colour == 'red' | where siz";
         let errors = search::check(text);
         assert_eq!(errors.len(), 2);
-        let while_typing = marked(errors.clone(), text.len());
+        let while_typing = marked(errors.clone(), text, text.len());
         assert_eq!(while_typing.len(), 1);
         assert_eq!(&text[underlined(&while_typing[0], text)], "colour");
-        assert_eq!(marked(errors, 0).len(), 2);
+        assert_eq!(marked(errors, text, 0).len(), 2);
+        let text = "Events | where tool ==  ";
+        let errors = search::check(text);
+        assert_eq!(errors.len(), 1);
+        assert!(marked(errors, text, text.len()).is_empty());
     }
 
     #[test]

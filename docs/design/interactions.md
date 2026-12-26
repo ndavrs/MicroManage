@@ -51,7 +51,7 @@ Bars, heatmap cells, histogram bars and dots behave the same way. A click opens 
 | Run breakdown | Details of a selected bar open in the [detail pane](#line-detail-pane) on the right |
 | Agent history | Trend is the second tab. The four most different attributes show first, then "Show 5 more". The panel on the right is always there: with nothing selected it says how to select and shows the quartile cut points (D-7), so the charts never change size. |
 | Before / after | Choose a project, group, file and two commits with runs. Agent files filter a mixed group to that definition. CLAUDE.md includes the entire scoped group. The latest two commits are selected initially. Opening a version from Agents pairs it with its predecessor or, for the earliest version, its successor. Time and tool calls are tabs beside tokens. “Show runs” lists unknown versions separately. Select a dot or an unknown run to open the run breakdown. |
-| Search | Fields other than the first three start closed |
+| Search | Fields other than the first three start closed. The example queries are in the help (?). |
 
 ## Selection
 
@@ -74,7 +74,9 @@ Bars, heatmap cells, histogram bars and dots behave the same way. A click opens 
 | Agent history table | Double-click a row, or Enter | Opens the run breakdown with that agent selected |
 | Delegation flags | Click a flag | Explains it in the bottom bar. "View both calls" opens the two sets of lines side by side. |
 | Flag counts above the actions | Click | Shows or hides that kind of flag. The calls stay. |
-| Search fields | Click a value | Adds `field:value` to the query. Alt+click adds `NOT field:value`. |
+| Search fields | Click a value | Adds `\| where field == 'value'` to the query and runs it. Alt+click adds `!=`. |
+| Search results | Click a row | Opens its transcript line in the detail pane. A second click closes it. A row whose result has no `id`, and a row of totals, does nothing and shows no hint. |
+| Search query | Hover a word or an underlined error | Explains it |
 | Search histogram | Drag | Narrows the time range |
 | Table headers | Click | Sorts. A triangle marks the sorted column. |
 
@@ -206,13 +208,16 @@ Use Cmd in place of Ctrl on macOS. The shortcuts panel behind "?" is not drawn.
 | S | Switch between Items and Stacked | Lifetime |
 | B | Open the brief in the handoff view | Lifetime |
 | Backspace | Back one page, without closing a pane first | Any page opened from another |
-| Space | Select, or expand | Sign-off, search |
+| Space | Select, or open the selected row's line | Sign-off, search |
 | F, O | Mark finished, open anyway | Sign-off |
 | Left, Right | Collapse, expand an agent | Timeline |
 | F | Fit the selection | Timeline |
 | +, −, 0 | Zoom in, zoom out, fit the run | Timeline |
 | [, ] | Previous, next flag | Lifetime |
 | / | Edit the query | Search |
+| Down, Up | Show or move through the suggestions | Search query |
+| Tab, Enter | Accept a suggestion. Enter needs one highlighted, and otherwise runs the search. | Search query |
+| O | Open the selected row's run | Search |
 | N, P | Next, previous match | Source view |
 | C | Copy path and lines | Source view |
 

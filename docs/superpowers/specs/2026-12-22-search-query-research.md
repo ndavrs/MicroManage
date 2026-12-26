@@ -1,6 +1,6 @@
 # Search query language: research notes (T-41)
 
-Status: research only. No design has been approved. The KQL work is deferred to T-42.
+Status: built with KayCue in T-63 to T-67. See [As built](#as-built-t-63-to-t-67). The rest of this file is the research from before that.
 
 ## Why
 
@@ -70,3 +70,52 @@ Measured with `examples/index_bench` on a local projects folder of 503 transcrip
 | Tool input stored | none | 13.7 MB (every string clipped to 2,000 characters) |
 
 Bash inputs are the largest share (6.3 MB), then Write (2.3 MB) and Edit (1.1 MB). Clipping strings keeps every key searchable while capping file contents in Write and Edit calls, so no key is left out.
+
+## As built (T-63 to T-67)
+
+Search takes KQL through the crate `kaycue` 0.2.0 (D-21, D-39), and the `field:value` parser is gone. The code is in `micromanage-core/src/search`:
+
+| File | Holds |
+|---|---|
+| `schema.rs` | The table `Events` as KayCue sees it, and the view it reads |
+| `query.rs` | One search: the checked text, the time range and what the result can do |
+| `mod.rs` | Running it: rows, totals, histogram, field counts, stopping |
+| `suggest.rs` | KayCue's completions and hover text, plus values and input keys from the index |
+| `scan.rs` | Tokens, to find the steps of a query and what is at the cursor. KayCue alone decides what is valid. |
+
+### How a search runs
+
+- KayCue checks the user's text first, so errors have positions in that text.
+- `| where ts between (...)` and `| sort by ts asc, id asc` then go right after the table name. The range uses the `events_ts` index. The fixed order makes `take` keep the same rows for the results and for every number around them.
+- The row count, histogram, field counts and next page are steps added after the user's query.
+- The table reads a temporary view that leaves out copied messages, so no query counts a message twice. The index itself did not change.
+- A new search, or 30 seconds, stops a query through SQLite's progress handler. That ends it like `sqlite3_interrupt`, but cannot hit the indexing that shares the connection.
+
+### Decisions made while building
+
+- **Bars:** the histogram has at most 60 bars, with round widths, because KQL's `bin` starts at fixed times. The first and last bar can reach past the time range. Dragging stays inside it.
+- **Paging:** events in the default order continue after the last row's `ts` and `id`. Other results are read again up to the new end, because KQL has no step that skips rows.
+- **`id` that is not the event's:** after `extend id = ...` or `project id = line`, rows open nothing. Otherwise they would open the wrong line. The same check applies to `ts` and `session`.
+- **An unfinished last step** (`Events | `) is ignored, so the text that the bar starts with runs and is not an error.
+
+### Differences from the plan
+
+- D-40 maps some wildcards to `matches regex`. KayCue 0.2.0 does not support it, nor `has`. `contains`, `startswith` and `endswith` cover a `*` at the ends, and two conditions cover most others. The order of the parts cannot be checked.
+- `tostring()` of a whole object makes a query fail, so the old `input:*text*` over the whole input has no replacement. Name the field instead.
+- A bare word is now `text contains '...' or target contains '...'`.
+- Counts have no `k` or `M` units.
+
+### Speed
+
+Measured with `examples/index_bench` on 264,800 generated events, reading everything that the page shows:
+
+| Query | Before | After |
+|---|---|---|
+| Every event | 1.05 s | 1.19 s |
+| One tool | 0.54 s | 0.52 s |
+| Text or input contains | 1.07 s | 1.58 s |
+
+### Waiting for KayCue
+
+- Booleans stored as text: `is_error` stays text until then (D-42).
+- A key column carried through the query: rows without `id` open nothing until then (D-46).

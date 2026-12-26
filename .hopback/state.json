@@ -1,22 +1,12 @@
 {
   "schema_version": 1,
-  "revision": 113,
-  "updated_at": "2026-12-26T18:38:59.766475Z",
+  "revision": 114,
+  "updated_at": "2026-12-26T19:22:44.237869585Z",
   "updated_by": {
-    "session": "20261226T182553Z-15fe0c",
+    "session": "20261226T184206Z-aeebe8",
     "agent": "claude-code"
   },
   "project_status": "active",
   "mode": "between_features",
-  "bottom_line": "Search moves to KQL through KayCue 0.2.0, which now has JSON columns, integer time storage and renamed columns. The work is split into T-63 to T-67 (T-62 cancelled as split). Start with T-63. Two KayCue requests are still open (booleans stored as text, a key column carried through the query); Search works without them.",
-  "recommended_next": {
-    "task_id": "T-63",
-    "reason": "The core of the KayCue integration; T-64, T-65 and T-66 depend on it."
-  },
-  "alternatives": [
-    {
-      "task_id": "T-65",
-      "reason": "The query bar, after T-63."
-    }
-  ]
+  "bottom_line": "Search now takes KQL through KayCue 0.2.0 (T-63 to T-67 done), on branch claude/gallant-mendel-v04c2f, not merged yet. No task is left in the backlog. Three KayCue gaps limit Search: matches regex, booleans stored as text, and a key column carried through the query."
 }

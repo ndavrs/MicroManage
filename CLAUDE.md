@@ -35,7 +35,7 @@ A free, local, native desktop app (Rust + GPUI) that reads Claude Code transcrip
 - **Rank recoverable waste only.** Show measures with context. Never rank agents or runs by consumption.
 - **Every chat is visible.** Analyse all parsed sessions, including solo chats and unfinished agents. Never infer liveness from idle time or file modification time.
 - **Fail loudly on unknown transcript formats.** Mark a run "unparsed (version X)" rather than counting it partially.
-- Every number shown must be traceable back to the transcript lines it came from.
+- Every number shown must be traceable back to the transcript lines it came from. The one exception is totals in Search (rows from `summarize`, `distinct` or `count`), which open nothing (D-40).
 
 ## Planned architecture
 
@@ -51,6 +51,7 @@ A Cargo workspace with two crates. Keep this boundary strict:
 - Newer versions (seen in 2.1.317 and later) record the system prompt and messages through `api-request`, `api-request-shape` and `api-request-blob`. Core rebuilds them in `context.rs`. Older versions do not record them. See the [Lifetime format](docs/superpowers/specs/2026-12-23-lifetime-design.md).
 - A `SubagentHandback` can reach the parent as a `user` line with `isMeta: true` and `origin.kind: "peer"`. Its text is wrapped; `origin.handbackReportText` holds the report alone. An `Agent` result with `isAsync: true` only says the agent started, even when the call set no `run_in_background`.
 - Take the model from each `assistant` message, not from `pickedEffortModel` in the meta file. They can differ.
+- Search queries are KQL over the table `Events` (`search/schema.rs`), checked and translated by the pinned `kaycue` crate. The numbers around the results are KQL steps added after the user's query, which is never rewritten.
 - Tests use fixture transcripts copied into the repo. Never read the real `~/.claude` from tests.
 
 <!-- hopback:begin -->

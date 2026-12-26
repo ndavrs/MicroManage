@@ -459,6 +459,58 @@ search:
     en: "Not available: this query returns totals, not events."
   no_counts_ts:
     en: "Not available: the result has no ts column, or the query changed it."
+  suggest_keys:
+    en: "↓"
+  suggest:
+    en: "In the query: show or move through suggestions"
+  accept_keys:
+    en: "Tab"
+  accept:
+    en: "In the query: accept the suggestion"
+
+kql:
+  title:
+    en: "Queries in KQL"
+  filter:
+    query:
+      en: "Events | where tool == 'Read' and kind == 'tool_use'"
+    what:
+      en: "Calls of one tool. Text matches the whole value, with case. Use =~ to ignore case."
+  text:
+    query:
+      en: "Events | where text contains 'urgent' or target endswith '.rs'"
+    what:
+      en: "Part of a value, without case. startswith works the same way."
+  path:
+    query:
+      en: "Events | where input.command contains 'cargo test'"
+    what:
+      en: "A field of the call's input. Use tolong(input.timeout) > 5000 for numbers."
+  failed:
+    query:
+      en: "Events | where is_error == 'true' and ts > ago(7d)"
+    what:
+      en: "Failed calls of the last 7 days, with their results."
+  slow:
+    query:
+      en: "Events | where kind == 'tool_use' and duration > 30s | sort by duration"
+    what:
+      en: "Slow calls, slowest first."
+  columns:
+    query:
+      en: "Events | project id, ts, tool, input.command, duration"
+    what:
+      en: "Chosen columns. Keep id, and a row still opens its transcript line."
+  totals:
+    query:
+      en: "Events | summarize events = count(), slowest = max(duration) by tool"
+    what:
+      en: "Totals per tool. Rows of totals open no line."
+  daily:
+    query:
+      en: "Events | summarize sum(usage_output) by bin(ts, 1d), model"
+    what:
+      en: "Output tokens per model and UTC day."
 
 source:
   title:

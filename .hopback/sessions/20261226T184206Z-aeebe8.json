@@ -7,5 +7,11 @@
   "native_session_id": "34451c02-4ec1-5fb2-a0f8-649e1225ecc8",
   "status": "active",
   "launched": false,
-  "started_at": "2026-12-26T18:42:06.577644435Z"
+  "started_at": "2026-12-26T18:42:06.577644435Z",
+  "checkpoints": [
+    {
+      "at": "2026-12-26T19:22:44.245962381Z",
+      "file": "sessions/20261226T184206Z-aeebe8.checkpoint-1.md"
+    }
+  ]
 }

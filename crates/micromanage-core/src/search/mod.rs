@@ -126,7 +126,7 @@ pub struct EventLine {
 }
 
 /// Widths a histogram slice can have, in milliseconds. Longer ones double.
-const STEPS: [i64; 28] = [
+const STEPS: [i64; 29] = [
     1,
     2,
     5,
@@ -154,6 +154,7 @@ const STEPS: [i64; 28] = [
     6 * 3_600_000,
     12 * 3_600_000,
     86_400_000,
+    2 * 86_400_000,
     7 * 86_400_000,
 ];
 

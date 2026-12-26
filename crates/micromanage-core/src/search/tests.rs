@@ -193,9 +193,11 @@ fn input_paths_and_clipping() {
         | project n = strlen(tostring(input.content))";
     assert_eq!(all(i, &q(long))[0].cells, [Cell::Long(2000)], "clipped");
     let json = column(i, "Events | where tool == 'Bash' | project input", "input");
+    // The order of the keys follows a feature of serde_json that the app turns on.
+    let input: serde_json::Value = serde_json::from_str(&json[0]).unwrap();
     assert_eq!(
-        json[0],
-        r#"{"command":"cargo test -p core","run_in_background":false,"timeout":5000}"#
+        input,
+        serde_json::json!({"command": "cargo test -p core", "run_in_background": false, "timeout": 5000})
     );
 }
 
