@@ -170,11 +170,11 @@
         "T-55"
       ],
       "created_at": "2026-12-23T13:06:23.9568486Z",
-      "updated_at": "2026-12-23T20:01:48.8069020Z",
+      "updated_at": "2026-12-23T20:01:48.806902Z",
+      "completed_at": "2026-12-23T20:01:48.806902Z",
       "source_session": "20261223T093956Z-fc3309",
       "recorded_by": "claude-code",
-      "origin": "user_requested",
-      "completed_at": "2026-12-23T20:01:48.8069020Z"
+      "origin": "user_requested"
     },
     {
       "id": "T-57",
@@ -188,11 +188,11 @@
         "T-56"
       ],
       "created_at": "2026-12-23T13:06:23.9568486Z",
-      "updated_at": "2026-12-23T20:01:48.8089350Z",
+      "updated_at": "2026-12-23T20:01:48.808935Z",
+      "completed_at": "2026-12-23T20:01:48.808935Z",
       "source_session": "20261223T093956Z-fc3309",
       "recorded_by": "claude-code",
-      "origin": "user_requested",
-      "completed_at": "2026-12-23T20:01:48.8089350Z"
+      "origin": "user_requested"
     },
     {
       "id": "T-58",
@@ -200,13 +200,14 @@
       "description": "Short design round for the trend side of D-23: per tool, the share of new values referenced over time, and which JSON fields were never visibly referenced. Clicking a run opens its Lifetime. Must show how many outputs are summarised so far. Write a brief like docs/design/lifetime-brief.md for Claude Design and get the developer's approval.",
       "type": "research",
       "priority": "medium",
-      "status": "planned",
+      "status": "completed",
       "rank": 12,
       "depends_on": [
         "T-55"
       ],
       "created_at": "2026-12-23T13:06:23.9568486Z",
-      "updated_at": "2026-12-23T13:06:23.9568486Z",
+      "updated_at": "2026-12-24T13:19:48.7231099Z",
+      "completed_at": "2026-12-24T13:19:48.7231099Z",
       "source_session": "20261223T093956Z-fc3309",
       "recorded_by": "claude-code",
       "origin": "user_requested"
@@ -224,11 +225,11 @@
         "T-54"
       ],
       "created_at": "2026-12-23T13:06:23.9568486Z",
-      "updated_at": "2026-12-23T20:12:26.9897870Z",
+      "updated_at": "2026-12-23T20:12:26.989787Z",
+      "completed_at": "2026-12-23T20:12:26.989787Z",
       "source_session": "20261223T093956Z-fc3309",
       "recorded_by": "claude-code",
-      "origin": "user_requested",
-      "completed_at": "2026-12-23T20:12:26.9897870Z"
+      "origin": "user_requested"
     },
     {
       "id": "T-60",
@@ -236,14 +237,15 @@
       "description": "Build the approved T-58 design on the T-59 summaries. Implement with Codex, gpt-6.3-astra, medium effort.",
       "type": "feature",
       "priority": "medium",
-      "status": "planned",
+      "status": "completed",
       "rank": 14,
       "depends_on": [
         "T-58",
         "T-59"
       ],
       "created_at": "2026-12-23T13:06:23.9568486Z",
-      "updated_at": "2026-12-23T13:06:23.9568486Z",
+      "updated_at": "2026-12-24T16:53:39.1941228Z",
+      "completed_at": "2026-12-24T16:53:39.1941228Z",
       "source_session": "20261223T093956Z-fc3309",
       "recorded_by": "claude-code",
       "origin": "user_requested"
@@ -254,10 +256,10 @@
       "description": "Support selecting which fields Search returns or displays.",
       "type": "feature",
       "priority": "medium",
-      "status": "planned",
+      "status": "cancelled",
       "rank": 15,
       "created_at": "2026-12-22T15:45:11.2960527Z",
-      "updated_at": "2026-12-22T15:45:11.2960527Z",
+      "updated_at": "2026-12-26T14:20:57.8561416Z",
       "source_session": "20261222T151957Z-3b7479",
       "recorded_by": "codex",
       "origin": "user_requested"
@@ -268,17 +270,13 @@
       "description": "Pre-existing bug in the awaiting sign-off list (T-15): when a session's last line is long, the row grows and the 'Open anyway' action is pushed off-screen. Truncate or wrap the last-line text so the action stays visible.",
       "type": "bug",
       "priority": "medium",
-      "status": "planned",
+      "status": "cancelled",
       "rank": 16,
       "depends_on": [
         "T-15"
       ],
-      "needs_review": {
-        "reason": "D-17 removes the sign-off gate and with it the awaiting sign-off screen. T-24 fixes a layout bug in that screen (long last lines push 'Open anyway' off-screen), so the bug may disappear with the screen rather than need fixing. Flagged for the developer to review; T-24 has not been changed or cancelled here.",
-        "event_id": "20261221T181005Z-d5afe3"
-      },
       "created_at": "2026-12-20T15:03:11.75543Z",
-      "updated_at": "2026-12-20T15:03:11.75543Z",
+      "updated_at": "2026-12-24T12:01:54.1057698Z",
       "source_session": "20261220T150105Z-c063c5",
       "recorded_by": "claude-code",
       "origin": "agent_suggested"
@@ -289,10 +287,10 @@
       "description": "Deferred from T-41 at developer request: treat as its own project later. Direction per D-21: KQL replaces field:value. Findings: no existing engine runs KQL on SQLite. Kusto.Language (C#, Apache-2.0) parses, type-checks and completes but never emits SQL and needs a NativeAOT shim plus .NET SDK in every build. kqlparser (Rust, 0.0.x) parses only. PRQL compiles to SQLite but has no JSON dot paths (issue #14) and emits INTERVAL literals SQLite rejects. Leaning: own parser for a subset (where, project, extend, summarize by, sort, take, count, distinct; comparisons, contains/startswith/matches regex, timespans; count/sum/avg/min/max/dcount; dot paths to json_extract), modelled on runreveal/pql. Research notes: docs/superpowers/specs/2026-12-22-search-query-research.md.",
       "type": "feature",
       "priority": "low",
-      "status": "idea",
+      "status": "cancelled",
       "rank": 17,
       "created_at": "2026-12-22T16:39:14.8308275Z",
-      "updated_at": "2026-12-22T16:39:14.8308275Z",
+      "updated_at": "2026-12-26T14:20:57.8561416Z",
       "source_session": "20261222T155402Z-475db3",
       "recorded_by": "claude-code",
       "origin": "user_requested"
@@ -741,10 +739,6 @@
         "T-15",
         "T-9"
       ],
-      "needs_review": {
-        "reason": "The findings and groups design (docs/superpowers/specs/2026-12-21-micromanage-findings-design.md) reshapes three planned views. T-18 becomes the drill-down opened from a finding rather than a browsable screen, keeping screen 04 and its strings, so detect.rs has one source and two surfaces. T-19 is affected because compare_versions is keyed by AgentKey, which the group migration replaces. T-20 overlaps the cross-run roll-up and may be redundant by its own description. Flagged for the developer to review; none of these tasks has been changed or cancelled here.",
-        "event_id": "20261221T171541Z-c09d72"
-      },
       "created_at": "2026-12-20T08:13:11.8305179Z",
       "updated_at": "2026-12-22T14:13:47.7568881Z",
       "completed_at": "2026-12-22T14:13:47.7568881Z",
@@ -764,10 +758,6 @@
         "T-15",
         "T-11"
       ],
-      "needs_review": {
-        "reason": "The findings and groups design (docs/superpowers/specs/2026-12-21-micromanage-findings-design.md) reshapes three planned views. T-18 becomes the drill-down opened from a finding rather than a browsable screen, keeping screen 04 and its strings, so detect.rs has one source and two surfaces. T-19 is affected because compare_versions is keyed by AgentKey, which the group migration replaces. T-20 overlaps the cross-run roll-up and may be redundant by its own description. Flagged for the developer to review; none of these tasks has been changed or cancelled here.",
-        "event_id": "20261221T171541Z-c09d72"
-      },
       "created_at": "2026-12-20T08:13:11.8305179Z",
       "updated_at": "2026-12-22T13:54:33.2857542Z",
       "completed_at": "2026-12-22T13:54:33.2857542Z",
@@ -1056,11 +1046,110 @@
         "T-55"
       ],
       "created_at": "2026-12-23T19:07:17.7875604Z",
-      "updated_at": "2026-12-23T19:24:56.7586520Z",
+      "updated_at": "2026-12-23T19:24:56.758652Z",
+      "completed_at": "2026-12-23T19:24:56.758652Z",
       "source_session": "20261223T161812Z-168827",
       "recorded_by": "claude-code",
-      "origin": "user_requested",
-      "completed_at": "2026-12-23T19:24:56.7586520Z"
+      "origin": "user_requested"
+    },
+    {
+      "id": "T-62",
+      "title": "Integrate KayCue for Search (split into T-63 to T-67)",
+      "description": "Developer request 2026-12-26. KayCue (the developer's own project, github.com/NandavardhanRadhakrishnan/KayCue, crate kaycue-core, Apache-2.0) translates a KQL subset into parameterised SQLite and gives completions, hover and diagnostics. It has no dependencies and does not use the clock, file system or network, so it fits the core rules. Supported: where, project, extend, summarize, sort, top, take, count, distinct; count, countif, dcount, sum, avg, min, max; ago, bin, coalesce, iff, isempty/isnotempty, isnull/isnotnull, not, now, strcat, strlen. Anything else is an error that names the feature. Scope: (1) describe the events index as a kaycue Schema and compile with Dialect::Sqlite in micromanage-core/src/search, replacing the field:value parser in query.rs (per D-21); pin KayCue to a fixed revision and run scripts/check-deps.sh. (2) Projection comes from KQL project, which covers the cancelled T-40; the results table shows the columns KayCue returns. (3) Use Translator::complete, hover and check for the query bar's autocomplete, hover and error highlighting, in place of the T-38 completion code. (4) Keep the histogram and field sidebar working on the filtered rows. (5) Rows of plain events open their transcript lines as today. Totals (rows from summarize or count) open nothing, by the developer's decision of 2026-12-26 (see D-40). UI text in strings.yml. Gaps, as settled with the developer on 2026-12-26: (a) JSON: KayCue will add a dynamic/JSON type, so the input.a.b dot paths (T-47) and usage.* keep working; that work is done in the KayCue project, and T-62 needs a KayCue revision that has it. (b) Times: events.ts is INTEGER epoch milliseconds and duration_ms is integer milliseconds, but KayCue on SQLite reads datetimes only as ISO 8601 TEXT and refuses timespan table columns; KayCue will add datetime and timespan columns stored as integers with a declared unit (D-41), so MicroManage declares ts and duration_ms as milliseconds and its index is unchanged. (c) Totals open nothing (point 5). (d) Wildcards: today's leading, trailing and middle * map to startswith, endswith/contains or matches regex. Also set a query timeout or SQLite interrupt, because a valid query can still be slow. KayCue requirements for (a) and (b): docs/superpowers/specs/2026-12-26-kaycue-requirements.md, which also raises a possible third need (a hidden key column so rows can open their lines after project). T-62 cannot finish until a KayCue revision has (a) and (b). Supersedes T-42 and T-40.",
+      "type": "feature",
+      "priority": "medium",
+      "status": "cancelled",
+      "rank": 62,
+      "created_at": "2026-12-26T14:20:57.8561416Z",
+      "updated_at": "2026-12-26T18:38:52.2777528Z",
+      "source_session": "20261226T141842Z-e30921",
+      "recorded_by": "claude-code",
+      "origin": "user_requested"
+    },
+    {
+      "id": "T-63",
+      "title": "Search core: run queries through KayCue",
+      "description": "Part 1 of the KayCue integration (replaces T-62; D-21, D-39, D-41). In micromanage-core/src/search: describe the events table to KayCue as the table Events. Depend on kaycue = \"=0.2.0\" from crates.io (the crate is kaycue, not kaycue-core), and check that scripts/check-deps.sh passes. Columns: ts as datetime with Storage::Integer(Milliseconds); duration as timespan in milliseconds, with source duration_ms; session with source session_id; input as dynamic, with known paths such as command, pattern, file_path, prompt, description and subagent_type; is_error as a string, so users write is_error == 'true' (D-42); the token columns under their own names, such as usage_input (D-43); id, path and line visible. Compile with Dialect::Sqlite, run Dialect::session_setup on each connection, and let a new query or a timeout interrupt a slow one through SQLite's interrupt. The time range picker's range applies before the user's query, as where ts between (...) after the table, so the events_ts index is used. Return the result's columns with their KayCue types and the rows. Replace the field:value parser in query.rs. Tests: fixture index, golden SQL for a few queries, and a test that the range uses the index (EXPLAIN QUERY PLAN).",
+      "type": "feature",
+      "priority": "medium",
+      "status": "planned",
+      "rank": 63,
+      "created_at": "2026-12-26T18:38:44.536367Z",
+      "updated_at": "2026-12-26T18:38:44.536367Z",
+      "source_session": "20261226T182553Z-15fe0c",
+      "recorded_by": "claude-code",
+      "origin": "user_requested"
+    },
+    {
+      "id": "T-64",
+      "title": "Search core: histogram, field counts and paging as KQL after the user's query",
+      "description": "Part 2 of the KayCue integration. The histogram, the field sidebar's counts and values, distinct counts and the next page are built today from the parsed field:value query. Build each by adding KQL steps after the user's query and compiling that through KayCue, for example | summarize count() by bin(ts, \u003cstep\u003e), | summarize count() by tool | top N by count_, | summarize dcount(tool). Paging continues after the last row shown. When the user's query ends in totals (summarize, distinct, count) or its result has no ts, the histogram and sidebar say they are not available for this query instead of guessing. Tests for each, and for a query that ends in totals.",
+      "type": "feature",
+      "priority": "medium",
+      "status": "planned",
+      "rank": 64,
+      "depends_on": [
+        "T-63"
+      ],
+      "created_at": "2026-12-26T18:38:44.718655Z",
+      "updated_at": "2026-12-26T18:38:44.718655Z",
+      "source_session": "20261226T182553Z-15fe0c",
+      "recorded_by": "claude-code",
+      "origin": "user_requested"
+    },
+    {
+      "id": "T-65",
+      "title": "Search bar: KayCue checks, completion and hover",
+      "description": "Part 3 of the KayCue integration (replaces the T-38 completion code). The bar starts filled with 'Events | ' before the user types, and the table name is required (D-44). Translator::check gives the error highlighting at each diagnostic's span. KayCue's message is shown as it is, inside MicroManage's own text from strings.yml (D-45). Translator::complete gives field, function and operator completions; MicroManage adds its own value suggestions from the index (tool names, projects, models) to the same list. Translator::hover gives hover text. Clicking a value in the field sidebar adds | where \u003cfield\u003e == '\u003cvalue\u003e' (or !=), with the value quoted and escaped. Wildcard habits map to startswith, endswith, contains or matches regex (D-40). UI text in strings.yml.",
+      "type": "feature",
+      "priority": "medium",
+      "status": "planned",
+      "rank": 65,
+      "depends_on": [
+        "T-63"
+      ],
+      "created_at": "2026-12-26T18:38:44.9095003Z",
+      "updated_at": "2026-12-26T18:38:44.9095003Z",
+      "source_session": "20261226T182553Z-15fe0c",
+      "recorded_by": "claude-code",
+      "origin": "user_requested"
+    },
+    {
+      "id": "T-66",
+      "title": "Search results: show the columns KayCue returns",
+      "description": "Part 4 of the KayCue integration (covers the cancelled T-40). The results table shows the columns and types the query returns, in order: dynamic as JSON text, datetimes in the app's format, timespans as durations. A row opens its transcript line only when id is still in the result. Rows without id, and totals from summarize, distinct or count, open nothing and show no hint (D-40, D-46). When KayCue can carry a key column through the query (requested in docs/superpowers/specs/2026-12-26-kaycue-requirements.md), declare id as the key so every plain row opens.",
+      "type": "feature",
+      "priority": "medium",
+      "status": "planned",
+      "rank": 66,
+      "depends_on": [
+        "T-63"
+      ],
+      "created_at": "2026-12-26T18:38:45.070624Z",
+      "updated_at": "2026-12-26T18:38:45.070624Z",
+      "source_session": "20261226T182553Z-15fe0c",
+      "recorded_by": "claude-code",
+      "origin": "user_requested"
+    },
+    {
+      "id": "T-67",
+      "title": "Search: KQL help, tests and cleanup",
+      "description": "Part 5 of the KayCue integration. Update the query help and shortcuts for KQL, with examples that use Events | where ..., the renamed columns, input paths and is_error == 'true'. Migrate the discover.rs tests from field:value to KQL. Remove the field:value code and the T-38 completion code. Record in the Search spec what was built and where it differs. T-62's description has the background (gaps a to d) and is kept, cancelled, for reference.",
+      "type": "improvement",
+      "priority": "medium",
+      "status": "planned",
+      "rank": 67,
+      "depends_on": [
+        "T-63",
+        "T-64",
+        "T-65",
+        "T-66"
+      ],
+      "created_at": "2026-12-26T18:38:45.2259804Z",
+      "updated_at": "2026-12-26T18:38:52.4041772Z",
+      "source_session": "20261226T182553Z-15fe0c",
+      "recorded_by": "claude-code",
+      "origin": "user_requested"
     }
   ]
 }

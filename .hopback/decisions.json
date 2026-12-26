@@ -634,12 +634,274 @@
           "tradeoffs": "follows D-26"
         }
       ],
-      "created_at": "2026-12-23T19:10:40.1325780Z",
-      "source_session": "20261223T191040Z-c1a0de",
-      "recorded_by": "claude-code",
       "decision": "Claude Code, in this session",
       "rationale": "Developer's instruction for this sprint. Work lands on claude/zen-sagan-oe7ccv, not main.",
-      "decided_at": "2026-12-23T19:10:40.1325780Z"
+      "created_at": "2026-12-23T19:10:40.132578Z",
+      "decided_at": "2026-12-23T19:10:40.132578Z",
+      "source_session": "20261223T191040Z-c1a0de",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-33",
+      "title": "Tool outputs view: one agent group at a time, or each tool across all agents?",
+      "status": "decided",
+      "context": "T-58. The Agents page shows one group at a time. A tool's owner might want it across every agent that calls it.",
+      "options": [
+        {
+          "name": "One group at a time",
+          "tradeoffs": "fits the page's pickers; answers what this agent does with a tool's output"
+        },
+        {
+          "name": "Each tool across all agents",
+          "tradeoffs": "suits a tool's owner; needs an All agents choice the page lacks"
+        }
+      ],
+      "decision": "One group at a time",
+      "rationale": "Developer's call, 2026-12-24",
+      "created_at": "2026-12-24T12:09:44.5640514Z",
+      "decided_at": "2026-12-24T12:09:44.5640514Z",
+      "source_session": "20261224T120459Z-4566c5",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-34",
+      "title": "Do JSON object keys that are data count as values?",
+      "status": "decided",
+      "context": "T-58 review: the Tool outputs and Lifetime boards marked file-path keys of a coverage report as referenced, but core never takes a key as a value.",
+      "options": [
+        {
+          "name": "Count them",
+          "tradeoffs": "same test that merges a key into *; catches path-keyed reports; needs a rule version bump and a full re-summarise"
+        },
+        {
+          "name": "Keep keys out",
+          "tradeoffs": "change the boards instead"
+        }
+      ],
+      "decision": "Count data keys as values",
+      "rationale": "Chosen in the T-58 design round: Claude Design took the reviewer's recommendation, and the developer passed it on, 2026-12-24",
+      "created_at": "2026-12-24T13:18:04.6561767Z",
+      "decided_at": "2026-12-24T13:18:04.6561767Z",
+      "source_session": "20261224T130029Z-f77050",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-35",
+      "title": "Who implements T-60?",
+      "status": "decided",
+      "context": "D-26 names Codex for the Lifetime tasks. The developer approved the T-60 plan and said 'implement it' to Claude Code.",
+      "options": [
+        {
+          "name": "Claude Code, in this session",
+          "tradeoffs": "the developer asked; plan written here"
+        },
+        {
+          "name": "Codex",
+          "tradeoffs": "follows D-26"
+        }
+      ],
+      "decision": "Claude Code, in this session",
+      "rationale": "Developer's instruction, 2026-12-24. Exception to D-26, like D-28.",
+      "created_at": "2026-12-24T13:43:55.3886944Z",
+      "decided_at": "2026-12-24T13:43:55.3886944Z",
+      "source_session": "20261224T130029Z-f77050",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-36",
+      "title": "Where does the JSON or Text tag go in the Tool outputs table?",
+      "status": "decided",
+      "context": "The walk-through put the tag beside each tool's name, which cut names 5 characters shorter.",
+      "decision": "Its own Format column after Tool, shown at every width. Tool, Outcomes and By week are narrower, so the columns still drop at the same pane widths.",
+      "rationale": "The developer asked for a column instead of a tag beside the name.",
+      "created_at": "2026-12-24T16:53:39.32117Z",
+      "decided_at": "2026-12-24T16:53:39.32117Z",
+      "source_session": "20261224T130029Z-f77050",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-37",
+      "title": "How does local Rust stay in step with CI?",
+      "status": "decided",
+      "context": "CI on PR #2 ran Rust 1.101, whose Clippy flagged two then_some cases that local 1.100 did not.",
+      "options": [
+        {
+          "name": "pin",
+          "tradeoffs": "rust-toolchain.toml fixes one version everywhere; needs bumping by hand"
+        },
+        {
+          "name": "update",
+          "tradeoffs": "rustup update stable locally; local and CI both follow stable"
+        }
+      ],
+      "decision": "Update local stable (now 1.101.0); no toolchain file.",
+      "rationale": "The developer chose to update locally.",
+      "created_at": "2026-12-24T16:53:39.4456003Z",
+      "decided_at": "2026-12-24T16:53:39.4456003Z",
+      "source_session": "20261224T130029Z-f77050",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-38",
+      "title": "Release v0.1.0 now, or build more first?",
+      "status": "decided",
+      "context": "2026-12-25 concierge. T-21 built the packaging, but nothing has been published: no tag, no GitHub release, the Release workflow has never run, and the repo has no licence text although Cargo.toml says MIT OR Apache-2.0. The concierge suggested releasing before T-40 and T-42.",
+      "options": [
+        {
+          "name": "Release first",
+          "tradeoffs": "people can install it now; Claude Code only"
+        },
+        {
+          "name": "Essential features first",
+          "tradeoffs": "later launch; covers other sources, linked sessions and custom scripts"
+        }
+      ],
+      "decision": "Essential features first",
+      "rationale": "The developer wants three things before going to market: a canonical model for multiple sources, linking sessions spawned as separate instances (such as CI pipelines), and possibly an SDK for custom scripts that call an LLM API.",
+      "created_at": "2026-12-25T08:47:03.5251719Z",
+      "decided_at": "2026-12-25T08:47:03.5251719Z",
+      "source_session": "20261225T084435Z-11e084",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-39",
+      "title": "Where does Search's KQL come from?",
+      "status": "decided",
+      "context": "D-21 chose KQL in place of field:value. T-42 planned a parser of our own for a KQL subset. Since then the developer has built KayCue, a separate project that translates KQL into SQLite.",
+      "options": [
+        {
+          "name": "Use KayCue",
+          "tradeoffs": "already built and covers the subset T-42 listed; no JSON dot paths yet"
+        },
+        {
+          "name": "Own parser in MicroManage (T-42)",
+          "tradeoffs": "fully local, but repeats work already done in KayCue"
+        }
+      ],
+      "decision": "Use KayCue",
+      "rationale": "The developer asked on 2026-12-26 to integrate KayCue and remove the tasks it replaces: T-42 (own KQL parser) and T-40 (projection, covered by KQL project) are cancelled.",
+      "created_at": "2026-12-26T14:20:57.8561416Z",
+      "decided_at": "2026-12-26T14:20:57.8561416Z",
+      "source_session": "20261226T141842Z-e30921",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-40",
+      "title": "How does T-62 handle the KayCue gaps for JSON fields, totals and wildcards?",
+      "status": "decided",
+      "context": "Comparing KayCue with MicroManage's Search index on 2026-12-26 found gaps: no JSON type for input.* and usage.* dot paths, aggregate rows that have no single transcript line, and Search's * wildcards, which KQL does not have.",
+      "decision": "KayCue adds a JSON/dynamic type; totals (summarize, count) open nothing; wildcards become startswith, contains or matches regex",
+      "rationale": "The developer's choices. JSON support belongs in KayCue so that every app using it gets it. A total has no single line to open. The developer accepted the wildcard mapping as proposed. CLAUDE.md says every number must trace to its lines, so the T-62 build should add this exception to that rule, limited to totals in Search.",
+      "created_at": "2026-12-26T14:27:27.5135581Z",
+      "decided_at": "2026-12-26T14:27:27.5135581Z",
+      "source_session": "20261226T141842Z-e30921",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-41",
+      "title": "How does Search read MicroManage's integer times and durations through KayCue?",
+      "status": "decided",
+      "context": "events.ts and duration_ms are INTEGER milliseconds. KayCue on SQLite reads datetimes only as ISO 8601 text, and it refuses timespan table columns.",
+      "options": [
+        {
+          "name": "KayCue reads integer-stored datetime and timespan columns",
+          "tradeoffs": "more KayCue work; no index change in MicroManage, fastest, and fixes durations too"
+        },
+        {
+          "name": "A view in MicroManage that turns ts into text",
+          "tradeoffs": "no KayCue change, but converts twice per row, loses the ts index and leaves durations unfixed"
+        },
+        {
+          "name": "An extra text column for ts",
+          "tradeoffs": "index grows and needs a schema bump; leaves durations unfixed"
+        }
+      ],
+      "decision": "KayCue reads integer-stored datetime and timespan columns",
+      "rationale": "The developer chose it on 2026-12-26. It is the only option that also fixes durations (duration \u003e 30s), and it keeps the events_ts index usable. Requirements are in docs/superpowers/specs/2026-12-26-kaycue-requirements.md.",
+      "created_at": "2026-12-26T14:32:26.4232941Z",
+      "decided_at": "2026-12-26T14:32:26.4232941Z",
+      "source_session": "20261226T141842Z-e30921",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-42",
+      "title": "How does Search expose is_error through KayCue?",
+      "status": "decided",
+      "context": "The index stores is_error as the text 'true' or 'false'. A KayCue Bool on SQLite must be an INTEGER holding 0 or 1.",
+      "options": [
+        {
+          "name": "text",
+          "tradeoffs": "declare it a string, users write is_error == 'true'; no index change"
+        },
+        {
+          "name": "integer",
+          "tradeoffs": "store 0 or 1, users write where is_error; one index rebuild"
+        }
+      ],
+      "decision": "Declare is_error a string; users write is_error == 'true'. Booleans stored as text should ideally be handled in KayCue, as a storage form like integer time storage, and Search switches to Bool once KayCue has it.",
+      "rationale": "The developer's choice: no index change now, and the right fix belongs in KayCue.",
+      "created_at": "2026-12-26T18:34:19.0456518Z",
+      "decided_at": "2026-12-26T18:34:19.0456518Z",
+      "source_session": "20261226T182553Z-15fe0c",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-43",
+      "title": "What are the token fields called in KQL?",
+      "status": "decided",
+      "context": "MicroManage stores tokens as usage_input, usage_output, usage_cache_read, usage_cache_write and usage_thinking. KQL reads usage.input as a path into a JSON value.",
+      "decision": "Use the column names usage_input and so on.",
+      "rationale": "Agreed with the developer; needs no JSON value built for usage.",
+      "created_at": "2026-12-26T18:34:19.206332Z",
+      "decided_at": "2026-12-26T18:34:19.206332Z",
+      "source_session": "20261226T182553Z-15fe0c",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-44",
+      "title": "What does the user type in the Search bar?",
+      "status": "decided",
+      "context": "KQL starts with a table name. The bar could also accept only the steps after it.",
+      "decision": "The table name is required. The bar is filled with 'Events | ' before the user starts typing.",
+      "rationale": "The developer's choice: the query is always real KQL.",
+      "created_at": "2026-12-26T18:34:19.381424Z",
+      "decided_at": "2026-12-26T18:34:19.381424Z",
+      "source_session": "20261226T182553Z-15fe0c",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-45",
+      "title": "How are KayCue's error messages shown?",
+      "status": "decided",
+      "context": "KayCue's diagnostics are English text from the library, not from strings.yml.",
+      "decision": "Show KayCue's message as it is, with MicroManage's own text from strings.yml around it.",
+      "rationale": "Agreed with the developer.",
+      "created_at": "2026-12-26T18:34:19.5176024Z",
+      "decided_at": "2026-12-26T18:34:19.5176024Z",
+      "source_session": "20261226T182553Z-15fe0c",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-46",
+      "title": "What happens to a Search row whose result has no id?",
+      "status": "decided",
+      "context": "A user's project can drop id, and MicroManage cannot add it back without rewriting the query text. KayCue's parser can do it exactly.",
+      "options": [
+        {
+          "name": "rewrite",
+          "tradeoffs": "insert id into the user's project; fragile with strings, project-away and a later summarize"
+        },
+        {
+          "name": "KayCue",
+          "tradeoffs": "a key column carried through the query; needs a KayCue change"
+        }
+      ],
+      "decision": "Ask KayCue for a key column carried through the query. Until then, a row opens its transcript line only when id is still in the result; without id, clicking a row does nothing and no hint is shown.",
+      "rationale": "The developer's choice: this belongs in KayCue, and MicroManage does not rewrite queries.",
+      "created_at": "2026-12-26T18:38:27.5652141Z",
+      "decided_at": "2026-12-26T18:38:27.5652141Z",
+      "source_session": "20261226T182553Z-15fe0c",
+      "recorded_by": "claude-code"
     }
   ]
 }

@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "id": "20261224T130029Z-f77050",
+  "project_id": "b962cd9c-f288-48ce-b657-fb99a8cf26b4",
+  "role": "build",
+  "agent": "claude-code",
+  "native_session_id": "01b8f881-7f08-4826-a6a3-08cff962ecf3",
+  "name": "hopback build (reopened)",
+  "objective_task_id": "T-58",
+  "status": "parked",
+  "launched": true,
+  "resumed_from": "20261224T120459Z-4566c5",
+  "started_at": "2026-12-24T13:00:29.5522618Z",
+  "ended_at": "2026-12-24T16:57:34.0192523Z",
+  "parked_at": "2026-12-24T16:54:12.6026885Z",
+  "handoff": "sessions/20261224T130029Z-f77050.md",
+  "checkpoints": [
+    {
+      "at": "2026-12-24T14:25:25.3589202Z",
+      "file": "sessions/20261224T130029Z-f77050.checkpoint-1.md"
+    },
+    {
+      "at": "2026-12-24T14:48:43.3830205Z",
+      "file": "sessions/20261224T130029Z-f77050.checkpoint-2.md"
+    },
+    {
+      "at": "2026-12-24T15:31:58.4658727Z",
+      "file": "sessions/20261224T130029Z-f77050.checkpoint-3.md"
+    }
+  ]
+}

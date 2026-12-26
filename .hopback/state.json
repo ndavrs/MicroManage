@@ -1,25 +1,22 @@
 {
   "schema_version": 1,
-  "revision": 103,
-  "updated_at": "2026-12-23T20:12:27.0180090Z",
+  "revision": 113,
+  "updated_at": "2026-12-26T18:38:59.766475Z",
   "updated_by": {
-    "session": "20261223T191040Z-c1a0de",
+    "session": "20261226T182553Z-15fe0c",
     "agent": "claude-code"
   },
   "project_status": "active",
   "mode": "between_features",
-  "bottom_line": "The sprint finished T-61, T-56, T-57 and T-59: the handoff view, delegation flags on the Lifetime page, and stored tool output summaries. The commits are only on claude/zen-sagan-oe7ccv in the session's container, because the push was refused.",
-  "blockers": [
-    "Pushing claude/zen-sagan-oe7ccv is refused with a 403: Claude's GitHub access to the repository needs reconnecting."
-  ],
+  "bottom_line": "Search moves to KQL through KayCue 0.2.0, which now has JSON columns, integer time storage and renamed columns. The work is split into T-63 to T-67 (T-62 cancelled as split). Start with T-63. Two KayCue requests are still open (booleans stored as text, a key column carried through the query); Search works without them.",
   "recommended_next": {
-    "task_id": "T-58",
-    "reason": "T-59's summaries are stored, so the Tool outputs view can be designed against real fields and counts."
+    "task_id": "T-63",
+    "reason": "The core of the KayCue integration; T-64, T-65 and T-66 depend on it."
   },
   "alternatives": [
     {
-      "task_id": "T-24",
-      "reason": "Flagged for review: the sign-off screen it fixes no longer exists, so it can probably be cancelled."
+      "task_id": "T-65",
+      "reason": "The query bar, after T-63."
     }
   ]
 }
