@@ -5,70 +5,99 @@ delegations from local transcripts.
 
 ## Search
 
-Type a field prefix such as `to` or a value prefix such as `tool:re`.
-Suggestions use the selected time range. Click a suggestion or press Tab
-to accept it. Use Up and Down to highlight a suggestion. Enter accepts
-a highlighted item without searching. With no highlight, Enter runs the
-search and keeps the cursor in the field. Esc dismisses suggestions.
-After a complete clause, type a space to see `AND` and `OR`.
+Queries are written in KQL, the Kusto Query Language.
+[KayCue](https://github.com/ndavrs/KayCue) checks them and translates them for
+the local index. A query names the table `Events`, then lists steps after `|`:
 
-Use uppercase `AND`, `OR` and `NOT`. A space between clauses means `AND`.
-`NOT` applies to the next clause, and `AND` takes precedence over `OR`.
-For example, `tool:Read OR tool:Write AND target:main.rs` finds all reads
-plus writes whose target contains `main.rs`. Quote an operator like `"OR"`
-to search for it as text.
+```kusto
+Events | where tool == 'Bash' and duration > 30s | sort by duration
+```
 
-### Fields
+The bar starts with `Events | `. Suggestions appear while you type: steps,
+columns, functions, and values and input keys from the index. Use Up and Down
+to highlight one, and Tab or Enter to accept it. With no highlight, Tab accepts
+the first one and Enter runs the search. Down also asks for suggestions, and
+Esc dismisses them.
 
-Each row is a user message, a tool call (`kind:tool_use`), its result
-(`kind:tool_result`) or an API response (`kind:response`).
+Errors are underlined. Point at one to read it, or at any word to see what it
+means. A search stops after 30 seconds, or when you start another one.
 
-| Field | Rows | Matches |
+### Steps
+
+KayCue supports `where`, `project`, `extend`, `summarize`, `sort`, `top`,
+`take`, `count` and `distinct`. It reports an error for anything else. Without a
+`sort` or `top`, events come in order of time.
+
+| Query | Result |
+|---|---|
+| `Events \| where kind == 'tool_use' \| top 20 by duration` | the 20 slowest calls |
+| `Events \| where tool in ('Read', 'Grep') and target contains 'main'` | reads and searches of `main` |
+| `Events \| project id, ts, tool, input.command` | only these columns |
+| `Events \| summarize calls = count() by tool` | the number of events per tool |
+| `Events \| summarize sum(usage_output) by bin(ts, 1d), model` | output tokens per UTC day and model |
+
+The table shows the columns that the query returns. Click a row to open its
+transcript line. This needs the event's own `id` in the result, so a row does
+nothing after a `project` without `id`. Totals, from `summarize`, `distinct` or
+`count`, stand for many lines and open none.
+
+### Columns
+
+Each row is a user message, a tool call (`kind == 'tool_use'`), its result
+(`kind == 'tool_result'`) or an API response (`kind == 'response'`).
+
+| Column | Type | Rows |
 |---|---|---|
-| `agent_type`, `project`, `session`, `branch`, `version` | all | whole value |
-| `kind`, `origin`, `model`, `tool` | where present | whole value |
-| `target`, `text` | calls, results; messages, responses | substring, any case |
-| `is_error` (`true`, `false`), `permission` (`user`, `config`) | calls and their results | whole value |
-| `stop_reason` | responses | whole value |
-| `input.<path>` | calls | whole value of a tool input field |
-| `duration` | calls and their results | number, call to result |
-| `result_chars` | calls and their results | number |
-| `usage.input`, `usage.output`, `usage.cache_read`, `usage.cache_write`, `usage.thinking` | responses | number, counted once per message |
+| `ts` | datetime | all |
+| `id`, `line` | number | all |
+| `path`, `project`, `session`, `agent_type`, `branch`, `version` | text | all |
+| `agent_id` | text | subagents |
+| `kind`, `tool`, `model`, `origin` | text | where present |
+| `target` | text | calls and their results |
+| `text` | text | messages and responses |
+| `duration` | timespan, call to result | calls and their results |
+| `is_error` (`'true'`, `'false'`), `permission` (`'user'`, `'config'`) | text | calls and their results |
+| `result_chars` | number | calls and their results |
+| `stop_reason` | text | responses |
+| `usage_input`, `usage_output`, `usage_cache_read`, `usage_cache_write`, `usage_thinking` | number, counted once per message | responses |
+| `input` | JSON | calls |
 
-A bare word matches `text` or `target` as a substring.
+### Text
 
-### Wildcards and exact values
+`==` matches the whole value with case, and `=~` without case. `contains`,
+`startswith` and `endswith` ignore case, and `contains_cs` and the others with
+`_cs` do not. `in` takes a list. Put `!` before a word to reverse it, as in
+`!contains`. There are no `*` wildcards: combine two conditions instead, such as
+`target contains 'parse' and target endswith '.rs'`.
 
-`*` matches any run of characters and makes the value cover the whole field:
-`target:*parse*.rs` finds targets containing `parse` that end in `.rs`, and
-`tool:mcp__*` finds every MCP tool. `%` and `_` are ordinary characters.
-`=` matches the whole value literally, with case and without wildcards:
-`target:=**/*.rs`. Values on `target` and `text` ignore case otherwise.
+A missing value is not equal to anything, so `tool != 'Read'` also keeps events
+without a tool. `isnotempty(tool)` leaves them out.
 
-### Numbers
+### Numbers and times
 
-Number fields take `>`, `>=`, `<`, `<=` or an exact number:
-`duration:>30s`, `result_chars:>50k`, `usage.output:>=4000`. Durations take
-`ms`, `s`, `m` or `h` (milliseconds without a unit). Counts take `k` or `M`.
-Type a number field's colon to see the operators.
+Durations take `ms`, `s`, `m`, `h` or `d`: `duration > 1500ms`. Times compare
+with `ago(7d)` or `datetime(2026-11-05)`, in UTC. The time range beside the bar
+applies before the first step.
 
 ### Tool input
 
-`input.` followed by a path reads the call's input: `input.command:*cargo*`,
-`input.pattern:TODO*`, `input.prompt:*review*`. Use `.name` for keys and
-`[0]` for list items, as in `input.edits[0].old_string:*fn*`. Numbers in the
-input also compare: `input.timeout:>60000`. `input:*text*` matches the whole
-input as JSON. Typing `input.` suggests the keys of the tool named by a
-`tool:` clause, or of every tool. Strings longer than 2,000 characters are
-indexed only up to that length, so file contents in Write and Edit calls
-match only near their start.
+`input.command` reads a field of the call's input. Use `input['file-path']` for
+other names and `[0]` for list items, as in
+`input.edits[0].old_string contains 'fn'`. Convert numbers first:
+`tolong(input.timeout) > 60000`. Typing `input.` suggests the keys of the tool
+that the query names with `tool ==`, or of every tool. Strings longer than 2,000
+characters are indexed only up to that length, so file contents in Write and
+Edit calls match only near their start.
 
 ### Filter by field
 
-The sidebar counts values in the matches. Click a value to add it to the
-query, or Alt-click to exclude it. Each field lists its six most frequent
+The sidebar counts values in the matches. Click a value to add a `where` step to
+the query, or Alt-click to exclude it. Each field lists its six most frequent
 values; "Show all" lists up to 1,000. Values that responses carry also show
 the output tokens of those responses. The list stays sorted by count.
+
+The histogram and the sidebar describe events, so they are not available when a
+query returns totals or drops `ts`.
 
 ## Install
 

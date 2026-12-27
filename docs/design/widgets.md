@@ -29,7 +29,7 @@ GPUI can fill a shape with diagonal stripes through `pattern_slash`. Check that 
 | 03 Agent history | `DataTable` for runs, `Select`, `ToggleGroup`, `TabBar` | **Heatmap** with drag selection, **trend chart**, count bars |
 | 04 Delegation inspector | Replaced by the Lifetime page (D-24) and removed | None |
 | 05 Before / after | `Diff` for the definition, `DataTable`, `TabBar`, `Select`, `ToggleGroup` | **Run strip plot** (one dot per run), paired bars |
-| 06 Search | `Input`, `BarChart`, virtual list for expandable results | Drag selection on the histogram, count bars in the field list |
+| 06 Search | `Input`, `DataTable` for the columns a query returns, the [line detail pane](#line-detail-pane) | Suggestions, error lines and hover text on the query bar, histogram with drag selection, count bars in the field list |
 | 07 Source view | `DataTable` for the parts, virtual list for transcript lines, the [line detail pane](#line-detail-pane) | None |
 | 08 Settings | `Input`, `NumberInput`, `DataTable`, `RadioGroup`, `Switch` | None |
 | 10 Lifetime | `ToggleGroup` for the mode and the order, `Button`, virtual lists for the items, the prompt and an opened item's text, the [line detail pane](#line-detail-pane) | **Item bars**, one canvas per visible row. **Stacks**, one canvas for all steps. Only the visible columns are painted. Above 40 steps, the **step axis** with its cache strip, and the **chart by kind**. The moves between modes and orders. All ◇ of a row or a plot are one path. |

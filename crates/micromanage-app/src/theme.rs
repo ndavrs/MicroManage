@@ -161,6 +161,8 @@ pub fn apply(window: Option<&mut Window>, cx: &mut App) {
     let c = &mut theme.colors;
     c.background = h(t.ground);
     c.foreground = h(t.ink);
+    // The text cursor. Without it, the dark theme keeps a dark one.
+    c.caret = h(t.ink);
     c.border = h(t.frame);
     c.muted_foreground = h(t.ink_muted);
     c.ring = h(t.readout);

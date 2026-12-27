@@ -77,6 +77,11 @@ const TAB_KEYS: [&str; 6] = if cfg!(target_os = "macos") {
     ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6"]
 };
 
+/// The example queries in the Search page's help, by their key in the locale file.
+const KQL_HELP: [&str; 8] = [
+    "filter", "text", "path", "failed", "slow", "columns", "totals", "daily",
+];
+
 pub fn bind_keys(cx: &mut App) {
     let c = Some(CONTEXT);
     let k = TAB_KEYS;
@@ -405,6 +410,8 @@ impl Shell {
             (None, Tab::Search) => vec![
                 (k("keys.rows"), k("shortcuts.rows")),
                 (k("search.slash"), k("search.edit")),
+                (k("search.suggest_keys"), k("search.suggest")),
+                (k("search.accept_keys"), k("search.accept")),
                 (k("search.toggle"), k("shortcuts.line_detail")),
                 (k("keys.open"), k("shortcuts.open_run")),
             ],
@@ -436,8 +443,28 @@ impl Shell {
             );
             rows.extend(here.into_iter().map(|(a, b)| line(a, b).into_any_element()));
         }
+        if self.stack.is_empty() && self.tab == Tab::Search {
+            let title = heading(t!("kql.title"), t);
+            rows.push(div().pt(px(10.)).child(title).into_any_element());
+            rows.extend(KQL_HELP.into_iter().map(|key| {
+                div()
+                    .py(px(4.))
+                    .font_family(crate::theme::CODE_FONT)
+                    .border_b_1()
+                    .border_color(t.rule)
+                    .child(div().text(Text::Data).child(k(&format!("kql.{key}.query"))))
+                    .child(
+                        div()
+                            .text(Text::Caption)
+                            .text_color(t.ink_muted)
+                            .child(k(&format!("kql.{key}.what"))),
+                    )
+                    .into_any_element()
+            }));
+        }
+        let wide = self.stack.is_empty() && self.tab == Tab::Search;
         panel(t)
-            .w(px(380.))
+            .w(px(if wide { 640. } else { 380. }))
             .p(space::PANEL_PAD)
             .flex()
             .flex_col()
@@ -919,6 +946,18 @@ impl Render for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_example_query_runs() {
+        for key in super::KQL_HELP {
+            let query = rust_i18n::t!(format!("kql.{key}.query")).to_string();
+            assert!(query.starts_with("Events | "), "{key}: {query}");
+            let errors = micromanage_core::search::check(&query);
+            assert!(errors.is_empty(), "{query}: {errors:?}");
+            let what = format!("kql.{key}.what");
+            assert_ne!(rust_i18n::t!(&what), what);
+        }
+    }
 
     #[test]
     fn finds_the_newest_open_run_of_the_session() {

@@ -1,22 +1,30 @@
-//! Discover searches indexed events, including those with no finding.
+//! Search runs a KQL query over every indexed event, including those with no
+//! finding, and shows its rows, a histogram and value counts per field.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use crate::{
     detail_pane::{DetailEvent, DetailPane},
     format,
     nav::{self, Page},
     pane::{self, Side, Split},
+    query_bar::{QueryBar, Submitted},
+    search_table::{RowEvent, Rows},
     store::{Changed, Store},
-    theme::{Text, TextStyle, panel, space, tokens},
+    theme::{CODE_FONT, Text, TextStyle, panel, space, tokens},
     widgets::{ButtonKind, button, heading, segmented},
 };
 use gpui::{
-    App, Context, Entity, Focusable, ListState, MouseButton, Subscription, Task, Window, div,
-    prelude::*, px, relative,
+    AnyElement, App, Context, Entity, MouseButton, Subscription, Task, Window, div, prelude::*, px,
+    relative,
 };
 use gpui_base::{Scrollbar, ScrollbarMode};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::table::{DataTable, TableState};
 use micromanage_core::{
-    index::Index,
-    search::{FacetValue, Field, SearchResult, Term, parse_key, parse_query},
+    search::{
+        EventLine, FacetValue, Histogram, Query, Row, Search, SearchError, Summary, with_filter,
+    },
     source::LineRef,
 };
 use rust_i18n::t;
@@ -42,37 +50,43 @@ const CHART: Split = Split {
     min_other: 138.,
     ..pane::AGENTS_RUNS
 };
-const BATCH: usize = 50;
-// Collapsed event height, including its bottom rule. GPUI measures expanded rows.
-const ROW_HEIGHT: f32 = 33.;
+/// Rows read at once.
+const BATCH: usize = 100;
+/// Most bars in the histogram.
+const BARS: usize = 60;
+/// The time a search has before it is stopped.
+const LIMIT: Duration = Duration::from_secs(30);
 const SCROLLBAR_SPACE: f32 = 14.;
-const FACETS: [Field; 13] = [
-    Field::AgentType,
-    Field::Tool,
-    Field::Model,
-    Field::Kind,
-    Field::Project,
-    Field::Origin,
-    Field::Session,
-    Field::Target,
-    Field::IsError,
-    Field::Permission,
-    Field::StopReason,
-    Field::Branch,
-    Field::Version,
+/// The columns whose values the sidebar counts.
+const FACETS: [&str; 13] = [
+    "agent_type",
+    "tool",
+    "model",
+    "kind",
+    "project",
+    "origin",
+    "session",
+    "target",
+    "is_error",
+    "permission",
+    "stop_reason",
+    "branch",
+    "version",
 ];
 /// Values shown per field before "Show all".
 const TOP: usize = 6;
 /// Most values "Show all" lists.
 const ALL_CAP: usize = 1000;
-/// Comparison operators suggested after a number field's colon.
-const COMPARISONS: [&str; 4] = [">", ">=", "<", "<="];
 type Span = (i64, i64);
+
 struct Results {
-    page: SearchResult,
-    bars: Vec<(i64, u64)>,
+    query: Arc<Query>,
+    summary: Summary,
+    /// `None` when the rows are not events with a time.
+    chart: Option<Histogram>,
     /// Up to TOP + 1 values per facet; one more than TOP means there are more.
-    counts: Vec<Vec<FacetValue>>,
+    /// `None` when the result does not have the column.
+    counts: Vec<Option<Vec<FacetValue>>>,
     all: Option<AllValues>,
 }
 /// Every value of one facet, up to ALL_CAP, and how many there are.
@@ -81,161 +95,81 @@ struct AllValues {
     values: Vec<FacetValue>,
     distinct: u64,
 }
-fn slice(bars: &[(i64, u64)], a: usize, b: usize) -> Span {
-    let width = bars[1].0 - bars[0].0;
-    (bars[a.min(b)].0, bars[a.max(b)].0 + width - 1)
-}
-/// A clause for `key`. `literal` adds `=`, matching the whole value with no
-/// wildcards. Values that would read as operators or split are quoted.
-fn clause(key: &str, value: &str, literal: bool, exclude: bool) -> String {
-    let not = if exclude { "NOT " } else { "" };
-    let eq = if literal { "=" } else { "" };
-    if value.is_empty() || value.contains(char::is_whitespace) || value.starts_with(['>', '<', '='])
-    {
-        format!("{not}{key}:{eq}\"{value}\"")
-    } else {
-        format!("{not}{key}:{eq}{value}")
-    }
-}
-/// A clause matching exactly the rows a facet value counts.
-fn filter(field: Field, value: &str, exclude: bool) -> String {
-    clause(
-        field.name(),
-        value,
-        field.is_substring() || value.contains('*'),
-        exclude,
-    )
+/// The time from bar `a` to bar `b`, in either order, inside the current range.
+fn slice(h: &Histogram, a: usize, b: usize, range: Option<Span>) -> Option<Span> {
+    let (from, to) = (
+        h.bars.get(a.min(b))?.0,
+        h.bars.get(a.max(b))?.0 + h.step - 1,
+    );
+    let (first, last) = range.unwrap_or((from, to));
+    Some((from.max(first), to.min(last)))
 }
 
-fn all_values(
-    idx: &Index,
-    q: &micromanage_core::search::Query,
-    range: Option<Span>,
-    facet: usize,
-) -> micromanage_core::index::Result<AllValues> {
+fn all_values(s: &Search, q: &Query, facet: usize) -> Result<Option<AllValues>, SearchError> {
     let field = FACETS[facet];
-    Ok(AllValues {
+    let values = s.facet(q, field, ALL_CAP)?;
+    let distinct = s.distinct(q, field)?;
+    Ok(values.zip(distinct).map(|(values, distinct)| AllValues {
         facet,
-        values: idx.facet(q, range, field, Some(ALL_CAP))?,
-        distinct: idx.distinct_values(q, range, field)?,
-    })
+        values,
+        distinct,
+    }))
 }
 
-// Spliced items start with no size. Give the thumb the full loaded
-// extent before those rows enter the viewport, preserving the scroll anchor.
-fn append_rows(scroll: &ListState, count: usize) {
-    let n = scroll.item_count();
-    scroll.splice(n..n, count);
-    scroll.clone().with_uniform_item_height(px(ROW_HEIGHT));
-}
-
-#[derive(Default)]
-struct Suggestions {
-    cursor: usize,
-    items: Vec<String>,
-    selected: Option<usize>,
-    pending: Option<Task<()>>,
-}
-
-impl Suggestions {
-    fn stale(&self, input: &InputState) -> bool {
-        input.cursor() != self.cursor || !input.selected_range().is_empty()
-    }
-}
-
-/// Accepting the item leaves a clause to finish: a key, an input path or an operator.
-fn continues(item: &str) -> bool {
-    item.ends_with([':', '.', '>', '<', '='])
-}
-
-fn completion_edit(text: &str, cursor: usize, item: &str) -> (std::ops::Range<usize>, String) {
-    let mut span = token_at(text, cursor);
-    if !matches!(item, "AND" | "OR") && !text[span.start..cursor].contains(':') {
-        if item.ends_with('.') {
-            span.end = cursor;
-        } else if let Some(colon) = text[span.clone()].find(':') {
-            // Completing a key in an existing clause must leave its value intact.
-            span.end = span.start + colon + 1;
-        }
-    } else if span.end == text.len() && !continues(item) {
-        return (span, format!("{item} "));
-    }
-    (span, item.to_owned())
-}
-
-// Like query::tokens, but tolerate an open quote and retain byte offsets.
-fn token_at(text: &str, cursor: usize) -> std::ops::Range<usize> {
-    let mut start = 0;
-    let mut quoted = false;
-    for (i, ch) in text.char_indices() {
-        if ch == '"' {
-            quoted = !quoted;
-        }
-        if !quoted && ch.is_whitespace() {
-            if i >= cursor {
-                return start..i;
-            }
-            start = i + ch.len_utf8();
-        }
-    }
-    start..text.len()
-}
-
-fn field_names(prefix: &str) -> Vec<String> {
-    let prefix = prefix.to_ascii_lowercase();
-    Field::ALL
+/// Everything the page shows for a query.
+fn read(
+    s: &Search,
+    query: Arc<Query>,
+    show_all: Option<usize>,
+) -> Result<(Results, Vec<Row>), SearchError> {
+    let q = &*query;
+    let rows = s.rows(q, &[], BATCH)?;
+    let summary = s.summary(q)?;
+    let chart = match q.range().or(summary.span) {
+        Some(span) => s.histogram(q, span, BARS)?,
+        None => None,
+    };
+    let counts = FACETS
         .into_iter()
-        .filter(|f| f.name().starts_with(&prefix))
-        .map(|f| match f {
-            Field::Input => "input.".to_owned(),
-            f => format!("{}:", f.name()),
-        })
-        .collect()
+        .map(|field| s.facet(q, field, TOP + 1))
+        .collect::<Result<_, _>>()?;
+    let all = match show_all {
+        Some(i) => all_values(s, q, i)?,
+        None => None,
+    };
+    let results = Results {
+        summary,
+        chart,
+        counts,
+        all,
+        query,
+    };
+    Ok((results, rows))
 }
 
-/// The tool a query names with a plain `tool:` clause, if any.
-fn named_tool(text: &str) -> Option<String> {
-    parse_query(text)
-        .ok()?
-        .clauses
-        .into_iter()
-        .find_map(|c| match c.term {
-            Term::Text(v) | Term::Exact(v) if c.field == Some(Field::Tool) && !c.negate => Some(v),
-            _ => None,
-        })
+/// Why a search has no result.
+fn explain(e: SearchError) -> String {
+    match e {
+        SearchError::Query(errors) => problems(&errors.iter().collect::<Vec<_>>()),
+        SearchError::TimedOut => t!("search.timed_out", seconds = LIMIT.as_secs()).to_string(),
+        SearchError::Value => t!("search.bad_value").to_string(),
+        SearchError::Stopped => String::new(),
+        SearchError::Index(e) => t!("error.index", detail = e).to_string(),
+    }
 }
 
-/// `input.a.b` typed as a key: the parent path (`.a`) and the part being typed (`b`).
-fn input_key_parts(typed: &str) -> Option<(&str, &str)> {
-    let rest = typed.strip_prefix("input")?;
-    if !rest.starts_with(['.', '[']) {
-        return None;
-    }
-    let dot = rest.rfind('.')?;
-    Some((&rest[..dot], &rest[dot + 1..]))
-}
-
-fn clause_suggestions(before: &str, typed: &str) -> Vec<String> {
-    let mut items = Vec::new();
-    if parse_query(before).is_ok_and(|q| !q.clauses.is_empty()) {
-        let prefix = typed.to_ascii_uppercase();
-        for op in ["AND", "OR"] {
-            if op.starts_with(&prefix) {
-                items.push(op.to_owned());
-            }
-        }
-    }
-    if !typed.is_empty() {
-        items.extend(field_names(typed));
-    }
-    items
+/// KayCue's messages as they are, one per line, after the app's own words.
+fn problems(errors: &[&micromanage_core::search::Diagnostic]) -> String {
+    let mut lines = vec![t!("search.invalid").to_string()];
+    lines.extend(errors.iter().map(|e| e.message.clone()));
+    lines.join("\n")
 }
 
 pub struct Discover {
     focus: gpui::FocusHandle,
     store: Entity<Store>,
-    input: Entity<InputState>,
-    suggestions: Suggestions,
+    bar: Entity<QueryBar>,
+    table: Entity<TableState<Rows>>,
     detail: Entity<DetailPane>,
     _subs: Vec<Subscription>,
     active: bool,
@@ -243,43 +177,50 @@ pub struct Discover {
     preset: usize,
     range: Option<Span>,
     more_error: Option<String>,
-    selected: usize,
-    expanded: bool,
+    /// The open row's transcript line.
+    open: Option<EventLine>,
+    opening: Option<Task<()>>,
     fields: Vec<bool>,
     /// The facet listing every value.
     show_all: Option<usize>,
     all_request: Option<Task<()>>,
     hover: Option<usize>,
     drag: Option<(usize, usize)>,
-    scroll: ListState,
     field_scroll: gpui::ScrollHandle,
     request: Option<Task<()>>,
+    /// Ends the queries of the search on show.
+    stop: Arc<AtomicBool>,
     results: Option<Results>,
     message: String,
 }
 
 impl Discover {
     pub fn new(store: Entity<Store>, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(w, cx).placeholder(t!("search.hint").to_string()));
+        let bar = cx.new(|cx| QueryBar::new(store.clone(), w, cx));
         let detail = cx.new(|_| DetailPane::new());
+        let table = cx.new(|cx| {
+            TableState::new(Rows::default(), w, cx)
+                .col_movable(false)
+                .col_selectable(false)
+                // The page selects rows itself: only those that open a line.
+                .row_selectable(false)
+                .sortable(false)
+        });
         let subs = vec![
-            cx.observe(&input, |s, input, cx| {
-                let menu = &s.suggestions;
-                if (menu.pending.is_some() || !menu.items.is_empty()) && menu.stale(input.read(cx))
-                {
-                    s.dismiss(cx);
-                }
+            cx.subscribe_in(&bar, w, |s, _, _: &Submitted, _, cx| {
+                s.query = s.bar.read(cx).text(cx);
+                s.load(cx)
             }),
-            cx.subscribe_in(&input, w, |s, _, e: &InputEvent, w, cx| match e {
-                // Handle Enter only here. The input action can fire even when
-                // a raw key-down listener stops propagation.
-                InputEvent::PressEnter { .. } => match s.suggestions.selected {
-                    Some(i) => s.accept(i, w, cx),
-                    None => s.submit(w, cx),
-                },
-                InputEvent::Change => s.suggest(cx),
-                InputEvent::Blur => s.dismiss(cx),
-                InputEvent::Focus => {}
+            cx.subscribe_in(&table, w, |s, _, e: &RowEvent, w, cx| match e {
+                RowEvent::Clicked(i) => {
+                    w.focus(&s.focus, cx);
+                    if s.selected(cx) == Some(*i) {
+                        s.toggle(cx)
+                    } else {
+                        s.show(*i, cx)
+                    }
+                }
+                RowEvent::More => s.more(cx),
             }),
             cx.subscribe(&detail, |s, _, e: &DetailEvent, cx| {
                 if matches!(e, DetailEvent::Close) {
@@ -295,8 +236,8 @@ impl Discover {
         Self {
             focus: cx.focus_handle(),
             store,
-            input,
-            suggestions: Suggestions::default(),
+            bar,
+            table,
             detail,
             _subs: subs,
             active: false,
@@ -304,16 +245,16 @@ impl Discover {
             preset: 2,
             range: None,
             more_error: None,
-            selected: 0,
-            expanded: false,
+            open: None,
+            opening: None,
             fields: (0..FACETS.len()).map(|i| i < 3).collect(),
             show_all: None,
             all_request: None,
             hover: None,
             drag: None,
             field_scroll: gpui::ScrollHandle::new(),
-            scroll: ListState::new(0, gpui::ListAlignment::Top, px(180.)),
             request: None,
+            stop: Arc::default(),
             results: None,
             message: String::new(),
         }
@@ -325,418 +266,256 @@ impl Discover {
         }
     }
     pub fn focus(&self, w: &mut Window, cx: &mut App) {
-        w.focus(&self.input.read(cx).focus_handle(cx), cx)
+        self.bar.update(cx, |b, cx| b.focus(w, cx))
     }
-    fn dismiss(&mut self, cx: &mut Context<Self>) {
-        self.suggestions = Suggestions::default();
-        cx.notify();
-    }
-
-    fn suggest(&mut self, cx: &mut Context<Self>) {
-        self.dismiss(cx);
-        let input = self.input.read(cx);
-        let text = input.value();
-        let cursor = input.cursor();
-        let span = token_at(&text, cursor);
-        let typed = text[span.start..cursor].to_owned();
-        if typed.starts_with('"') || !input.selected_range().is_empty() {
-            return;
-        }
-        self.suggestions.cursor = cursor;
-        let Some((key, raw)) = typed.split_once(':') else {
-            if let Some((parent, prefix)) = input_key_parts(&typed) {
-                let Ok((_, Some(path))) = parse_key(&format!("input{parent}")) else {
-                    return;
-                };
-                let tool = named_tool(&format!("{}{}", &text[..span.start], &text[span.end..]));
-                let (parent, prefix) = (parent.to_owned(), prefix.to_owned());
-                let range = self.range;
-                self.fetch(cx, move |idx| {
-                    let keys = idx
-                        .suggest_input_keys(tool.as_deref(), &path, &prefix, range)
-                        .ok()?;
-                    Some(
-                        keys.into_iter()
-                            .map(|k| format!("input{parent}.{k}:"))
-                            .collect(),
-                    )
-                });
-                return;
-            }
-            self.suggestions.items = if text[span.clone()].contains(':') {
-                field_names(&typed)
-            } else {
-                clause_suggestions(&text[..span.start], &typed)
-            };
-            return;
-        };
-        let Ok((field, path)) = parse_key(key) else {
-            return;
-        };
-        if field.is_numeric() {
-            if raw.is_empty() {
-                self.suggestions.items =
-                    COMPARISONS.iter().map(|op| format!("{key}:{op}")).collect();
-            }
-            return;
-        }
-        let prefix = raw
-            .trim_start_matches('=')
-            .trim_start_matches('"')
-            .to_owned();
-        let key = key.to_owned();
-        let range = self.range;
-        self.fetch(cx, move |idx| {
-            let values = idx
-                .suggest_values(field, path.as_deref(), &prefix, range)
-                .ok()?;
-            Some(
-                values
-                    .iter()
-                    // A substring field's excerpt cannot be matched literally.
-                    .filter(|v| !(field.is_substring() && v.contains('*')))
-                    .map(|v| clause(&key, v, !field.is_substring() && v.contains('*'), false))
-                    .collect(),
-            )
-        });
+    fn set_range(&mut self, range: Option<Span>, preset: usize, cx: &mut Context<Self>) {
+        self.range = range;
+        self.preset = preset;
+        self.bar.update(cx, |b, _| b.range = range);
+        self.load(cx)
     }
 
-    /// Fills the suggestions from the index after a short pause.
-    fn fetch(
-        &mut self,
+    /// Runs `work` on the index in the background, then `done` with its result.
+    /// A new search, or the time limit, stops it.
+    fn run<T: Send + 'static>(
+        &self,
         cx: &mut Context<Self>,
-        query: impl FnOnce(&Index) -> Option<Vec<String>> + Send + 'static,
-    ) {
-        let Some(index) = self.store.read(cx).index() else {
-            return;
-        };
-        self.suggestions.pending = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(120))
-                .await;
-            let items = cx
+        work: impl FnOnce(&Search) -> Result<T, SearchError> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+    ) -> Option<Task<()>> {
+        let index = self.store.read(cx).index()?;
+        let stop = self.stop.clone();
+        Some(cx.spawn(async move |this, cx| {
+            let result = cx
                 .background_executor()
-                .spawn(async move { query(&*index.lock().ok()?) })
+                .spawn(async move {
+                    let mut index = index
+                        .lock()
+                        .map_err(|e| t!("error.index", detail = e).to_string())?;
+                    let search = index.start_search(stop, LIMIT).map_err(explain)?;
+                    work(&search).map_err(explain)
+                })
                 .await;
             this.update(cx, |s, cx| {
-                s.suggestions.pending = None;
-                s.suggestions.items = items.unwrap_or_default();
+                done(s, result, cx);
                 cx.notify()
             })
             .ok();
-        }));
+        }))
     }
 
-    fn accept(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let menu = std::mem::take(&mut self.suggestions);
-        let Some(item) = menu.items.get(i) else {
-            return;
-        };
-        let input = self.input.read(cx);
-        if menu.stale(input) {
-            return;
-        }
-        let (span, replacement) = completion_edit(&input.value(), menu.cursor, item);
-        let continue_typing = continues(item) || replacement.ends_with(' ');
-        self.input.update(cx, |input, cx| {
-            input.set_selected_range(span, cx);
-            input.replace(replacement, w, cx);
-        });
-        // Silent replacements need an explicit refresh for values or operators.
-        if continue_typing {
-            self.suggest(cx);
-        }
-        cx.notify();
-    }
-
-    fn search_input(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
-        let menu = &self.suggestions;
-        let mut container = div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .child(Input::new(&self.input))
-            .capture_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
-                let n = s.suggestions.items.len();
-                if e.keystroke.key == "escape" && s.suggestions.pending.is_some() {
-                    s.dismiss(cx);
-                    cx.stop_propagation();
-                    w.prevent_default();
-                    return;
-                }
-                if n == 0 || e.keystroke.modifiers != Default::default() {
-                    return;
-                }
-                let current = s.suggestions.selected;
-                match e.keystroke.key.as_str() {
-                    "down" => s.suggestions.selected = Some(current.map_or(0, |i| (i + 1) % n)),
-                    "up" => {
-                        s.suggestions.selected = Some(current.map_or(n - 1, |i| (i + n - 1) % n))
-                    }
-                    "tab" => s.accept(current.unwrap_or(0), w, cx),
-                    "enter" => return,
-                    "escape" => s.dismiss(cx),
-                    _ => {
-                        s.dismiss(cx);
-                        return;
-                    }
-                }
-                cx.stop_propagation();
-                w.prevent_default();
-                cx.notify()
-            }));
-        if !menu.items.is_empty() {
-            let rows = menu.items.iter().enumerate().map(|(i, item)| {
-                div()
-                    .id(("suggest", i))
-                    .px(px(10.))
-                    .py(px(5.))
-                    .truncate()
-                    .cursor_pointer()
-                    .when(menu.selected == Some(i), |d| d.bg(t.soft_hl))
-                    .hover(|d| d.bg(t.ground))
-                    .child(item.clone())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, w, cx| {
-                            w.prevent_default();
-                            cx.stop_propagation();
-                            s.accept(i, w, cx)
-                        }),
-                    )
-            });
-            container = container.child(div().absolute().top_full().left_0().w_full().child(
-                gpui::deferred(panel(t).w_full().flex().flex_col().occlude().children(rows)),
-            ));
-        }
-        container
-    }
-
-    fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss(cx);
-        self.query = self.input.read(cx).value().trim().to_string();
-        self.focus(w, cx);
-        self.load(cx)
-    }
     fn load(&mut self, cx: &mut Context<Self>) {
-        self.dismiss(cx);
-        // Dropping the previous task prevents a late response replacing newer results.
+        self.bar.update(cx, |b, cx| b.dismiss(cx));
+        // Dropping a task prevents a late response from replacing newer
+        // results. The flag also ends its query, so this one need not wait.
+        self.stop.store(true, Ordering::Relaxed);
+        self.stop = Arc::default();
         self.request = None;
         self.all_request = None;
+        self.opening = None;
         self.results = None;
         self.hover = None;
         self.drag = None;
         self.more_error = None;
-        self.selected = 0;
-        self.expanded = false;
-        self.scroll.reset(0);
+        self.open = None;
         cx.notify();
-        let Ok(q) = parse_query(&self.query) else {
-            self.message = t!("search.invalid").to_string();
-            return;
+        let query = match Query::new(&self.query, self.range) {
+            Ok(q) => Arc::new(q),
+            Err(errors) => {
+                self.message = problems(&errors.iter().collect::<Vec<_>>());
+                return;
+            }
         };
-        let Some(index) = self.store.read(cx).index() else {
-            self.message = t!("run.missing").to_string();
-            return;
-        };
-        let range = self.range;
         let show_all = self.show_all;
         self.message = t!("search.loading").to_string();
-        self.request = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let idx = index.lock().map_err(|e| e.to_string())?;
-                    let page = idx.search(&q, range, BATCH, 0).map_err(|e| e.to_string())?;
-                    let bars = idx.histogram(&q, range, 48).map_err(|e| e.to_string())?;
-                    let counts = FACETS
-                        .into_iter()
-                        .map(|field| idx.facet(&q, range, field, Some(TOP + 1)))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(|e| e.to_string())?;
-                    let all = match show_all {
-                        Some(i) => Some(all_values(&idx, &q, range, i).map_err(|e| e.to_string())?),
-                        None => None,
-                    };
-                    Ok::<_, String>(Results {
-                        page,
-                        bars,
-                        counts,
-                        all,
-                    })
-                })
-                .await;
-            this.update(cx, |s, cx| {
+        self.request = self.run(
+            cx,
+            move |s| read(s, query, show_all),
+            |s, result, cx| {
                 s.request = None;
                 match result {
-                    Ok(r) => {
-                        s.scroll
-                            .reset_with_uniform_height(r.page.rows.len(), px(ROW_HEIGHT));
+                    Ok((r, rows)) => {
+                        s.table.update(cx, |t, cx| {
+                            t.delegate_mut()
+                                .set(r.query.columns(), rows, r.summary.rows);
+                            t.refresh(cx);
+                            t.scroll_to_row(0, cx);
+                            t.scroll_to_col(0, cx);
+                            cx.notify()
+                        });
                         s.results = Some(r)
                     }
-                    Err(e) => s.message = t!("error.index", detail = e).to_string(),
+                    Err(e) => s.message = e,
                 }
-                cx.notify()
-            })
-            .ok();
-        }));
+            },
+        );
+        if self.request.is_none() {
+            self.message = t!("run.missing").to_string();
+        }
     }
     /// Lists every value of facet `i`, or goes back to the top values.
     fn toggle_all(&mut self, i: usize, cx: &mut Context<Self>) {
         self.all_request = None;
-        if let Some(r) = &mut self.results {
-            r.all = None;
-        }
+        cx.notify();
+        let Some(r) = &mut self.results else { return };
+        r.all = None;
         if self.show_all == Some(i) {
             self.show_all = None;
-            cx.notify();
             return;
         }
         self.show_all = Some(i);
         self.fields[i] = true;
-        cx.notify();
-        let (Ok(q), Some(index)) = (parse_query(&self.query), self.store.read(cx).index()) else {
-            return;
-        };
-        let range = self.range;
-        self.all_request = Some(cx.spawn(async move |this, cx| {
-            let all = cx
-                .background_executor()
-                .spawn(async move {
-                    let idx = index.lock().map_err(|e| e.to_string())?;
-                    all_values(&idx, &q, range, i).map_err(|e| e.to_string())
-                })
-                .await;
-            this.update(cx, |s, cx| {
+        let query = r.query.clone();
+        self.all_request = self.run(
+            cx,
+            move |s| all_values(s, &query, i),
+            |s, all, _| {
                 s.all_request = None;
                 match (all, &mut s.results) {
-                    (Ok(all), Some(r)) => r.all = Some(all),
-                    (Err(e), _) => s.message = t!("error.index", detail = e).to_string(),
+                    (Ok(all), Some(r)) => r.all = all,
+                    (Err(e), _) => s.more_error = Some(e),
                     _ => {}
                 }
-                cx.notify()
-            })
-            .ok();
-        }));
+            },
+        );
     }
-    // The virtual list asks for rows just beyond the viewport. Start a single
-    // read ahead of the boundary, keeping the existing rows and scroll anchor.
+    // The table asks for rows before the end is in view. Start a single read,
+    // keeping the existing rows and the scroll position.
     fn more(&mut self, cx: &mut Context<Self>) {
         if self.request.is_some() || self.more_error.is_some() {
             return;
         }
         let Some(r) = &self.results else { return };
-        if r.page.rows.len() as u64 >= r.page.total {
-            return;
+        let query = r.query.clone();
+        let rows = &self.table.read(cx).delegate().rows;
+        // Rows that continue from the last one need only that one.
+        let read = if query.continues() {
+            rows.last().cloned().into_iter().collect()
+        } else {
+            rows.clone()
+        };
+        self.request = self.run(
+            cx,
+            move |s| s.rows(&query, &read, BATCH),
+            |s, result, cx| {
+                s.request = None;
+                match result {
+                    // The index has fewer rows now.
+                    Ok(rows) if rows.is_empty() => s.load(cx),
+                    Ok(rows) => s.table.update(cx, |t, cx| {
+                        t.delegate_mut().rows.extend(rows);
+                        cx.notify()
+                    }),
+                    Err(e) => s.more_error = Some(e),
+                }
+            },
+        );
+    }
+    fn selected(&self, cx: &App) -> Option<usize> {
+        self.table.read(cx).delegate().selected
+    }
+    fn select(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, cx| {
+            t.delegate_mut().selected = Some(row);
+            cx.notify()
+        });
+    }
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.opening = None;
+        self.open = None;
+        cx.notify()
+    }
+    pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        if self.open.is_some() {
+            self.close(cx)
+        } else if let Some(row) = self.selected(cx) {
+            self.show(row, cx)
         }
-        let Some(last) = r.page.rows.last() else {
+    }
+    /// Finds the transcript line of a row, then hands it to `then`. A row whose
+    /// result does not say which event it is has none, and nothing happens.
+    fn locate(
+        &mut self,
+        row: usize,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, EventLine, &mut Context<Self>) + 'static,
+    ) {
+        let (Some(id), Some(index)) = (
+            self.table.read(cx).delegate().event(row),
+            self.store.read(cx).index(),
+        ) else {
             return;
         };
-        let after = (last.ts, last.id);
-        let range = self.range;
-        let Ok(q) = parse_query(&self.query) else {
-            return;
-        };
-        let Some(index) = self.store.read(cx).index() else {
-            return;
-        };
-        self.request = Some(cx.spawn(async move |this, cx| {
-            let result = cx
+        self.opening = Some(cx.spawn(async move |this, cx| {
+            let line = cx
                 .background_executor()
-                .spawn(async move {
-                    index
-                        .lock()
-                        .map_err(|e| e.to_string())?
-                        .search_after(&q, range, after, BATCH)
-                        .map_err(|e| e.to_string())
-                })
+                .spawn(async move { index.lock().ok()?.event_line(id).ok()? })
                 .await;
             this.update(cx, |s, cx| {
-                s.request = None;
-                let Some(r) = &mut s.results else { return };
-                match result {
-                    Ok(rows) if rows.is_empty() => s.load(cx),
-                    Ok(rows) => {
-                        append_rows(&s.scroll, rows.len());
-                        r.page.rows.extend(rows);
-                    }
-                    Err(e) => s.more_error = Some(t!("error.index", detail = e).to_string()),
+                if let Some(line) = line {
+                    then(s, line, cx)
                 }
                 cx.notify()
             })
             .ok();
         }));
     }
-    fn select(&mut self, index: usize) {
-        if self.expanded && self.selected != index {
-            self.scroll
-                .remeasure_items(self.selected..self.selected + 1);
-        }
-        self.selected = index;
-    }
-    pub fn close(&mut self, cx: &mut Context<Self>) {
-        if !self.expanded {
-            return;
-        }
-        self.expanded = false;
-        self.scroll
-            .remeasure_items(self.selected..self.selected + 1);
-        cx.notify()
-    }
-    pub fn toggle(&mut self, cx: &mut Context<Self>) {
-        if self.expanded {
-            self.close(cx)
-        } else {
-            self.show(cx)
-        }
-    }
-    fn show(&mut self, cx: &mut Context<Self>) {
-        let Some(row) = self
-            .results
-            .as_ref()
-            .and_then(|r| r.page.rows.get(self.selected))
-        else {
-            return;
-        };
-        let at = LineRef {
-            file: row.file.as_str().into(),
-            line: row.line,
-        };
-        self.detail.update(cx, |d, cx| d.open(&at, cx));
-        self.expanded = true;
-        self.scroll
-            .remeasure_items(self.selected..self.selected + 1);
-        self.scroll.scroll_to_reveal_item(self.selected);
-        cx.notify()
+    fn show(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.select(row, cx);
+        self.locate(row, cx, |s, line, cx| {
+            let at = LineRef {
+                file: line.file.as_str().into(),
+                line: line.line,
+            };
+            s.detail.update(cx, |d, cx| d.open(&at, cx));
+            s.open = Some(line);
+        });
     }
     pub fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(r) = &self.results else { return };
-        let next = self
+        let table = self.table.read(cx).delegate();
+        if table.event(0).is_none() {
+            return;
+        }
+        let last = table.rows.len() - 1;
+        let next = table
             .selected
-            .saturating_add_signed(by)
-            .min(r.page.rows.len().saturating_sub(1));
-        self.select(next);
-        self.scroll.scroll_to_reveal_item(self.selected);
-        if self.expanded {
-            self.show(cx)
+            .map_or(0, |i| i.saturating_add_signed(by).min(last));
+        self.select(next, cx);
+        self.table.update(cx, |t, cx| t.scroll_to_row(next, cx));
+        if self.open.is_some() {
+            self.show(next, cx)
         }
         cx.notify()
     }
-    pub fn open_run(&self, cx: &mut App) {
-        if let Some(row) = self
-            .results
-            .as_ref()
-            .and_then(|r| r.page.rows.get(self.selected))
-        {
+    pub fn open_run(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.selected(cx) else { return };
+        self.locate(row, cx, |_, line, cx| {
             nav::go(
                 Page::Run {
-                    session_id: row.session_id.clone(),
-                    title: row.session_id.clone(),
+                    title: line.session.clone(),
+                    session_id: line.session,
                     agent: None,
                 },
                 cx,
             )
+        });
+    }
+    /// The words over the histogram: what the result holds.
+    fn matches(r: &Results) -> String {
+        let n = format::count(r.summary.rows);
+        match r.summary.runs {
+            Some(runs) => t!("search.matches", events = n, runs = format::count(runs)),
+            None if r.query.totals() => t!("search.total_rows", count = n),
+            None => t!("search.events", count = n),
+        }
+        .to_string()
+    }
+    /// Why the histogram and the field counts are missing.
+    fn unavailable(r: &Results) -> String {
+        if r.query.totals() {
+            t!("search.no_counts_totals").to_string()
+        } else {
+            t!("search.no_counts_ts").to_string()
         }
     }
     fn sidebar(&self, r: &Results, cx: &mut Context<Self>) -> impl IntoElement {
@@ -747,9 +526,17 @@ impl Discover {
             .overflow_y_scroll()
             .flex_1()
             .min_h_0();
+        if !r.query.has_time() {
+            col = col.child(
+                div()
+                    .py(px(7.))
+                    .text_color(t.ink_muted)
+                    .child(Self::unavailable(r)),
+            );
+        }
         for (i, top) in r.counts.iter().enumerate() {
-            let field = FACETS[i];
-            let name = field.name();
+            let Some(top) = top else { continue };
+            let name = FACETS[i];
             let all = r.all.as_ref().filter(|a| a.facet == i);
             let values = match all {
                 Some(a) => &a.values[..],
@@ -803,12 +590,13 @@ impl Discover {
                             .children(tokens)
                             .child(format::count(n))
                             .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
-                                let clause = filter(field, &val, e.modifiers().alt);
-                                let text = format!("{} {clause}", s.input.read(cx).value().trim())
-                                    .trim()
-                                    .to_string();
-                                s.input.update(cx, |input, cx| input.set_value(text, w, cx));
-                                s.submit(w, cx)
+                                let exclude = e.modifiers().alt;
+                                s.bar.update(cx, |b, cx| {
+                                    let text = with_filter(&b.text(cx), name, &val, exclude);
+                                    b.set_text(text, w, cx);
+                                    b.focus(w, cx);
+                                    b.submit(cx)
+                                })
                             })),
                     );
                 }
@@ -854,12 +642,14 @@ impl Discover {
             .flex_col()
             .p(px(10.))
             .child(heading(t!("search.fields"), t))
-            .child(
-                div()
-                    .text(Text::Caption)
-                    .text_color(t.ink_muted)
-                    .child(t!("search.filter_hint").to_string()),
-            )
+            .when(r.query.has_time(), |d| {
+                d.child(
+                    div()
+                        .text(Text::Caption)
+                        .text_color(t.ink_muted)
+                        .child(t!("search.filter_hint").to_string()),
+                )
+            })
             .child(
                 div()
                     .relative()
@@ -878,7 +668,28 @@ impl Discover {
     }
     fn chart(&self, r: &Results, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let max = r.bars.iter().map(|x| x.1).max().unwrap_or(1).max(1);
+        let body = if !r.query.has_time() {
+            div()
+                .text_color(t.ink_muted)
+                .child(Self::unavailable(r))
+                .into_any_element()
+        } else if let Some(h) = &r.chart {
+            self.bars(h, cx)
+        } else {
+            div().into_any_element()
+        };
+        CHART
+            .sized(panel(t), cx)
+            .flex()
+            .flex_col()
+            .p(px(10.))
+            .gap(px(5.))
+            .child(heading(Self::matches(r), t))
+            .child(body)
+    }
+    fn bars(&self, h: &Histogram, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let max = h.bars.iter().map(|x| x.1).max().unwrap_or(1).max(1);
         let mut plot = div()
             .flex()
             .flex_1()
@@ -886,7 +697,7 @@ impl Discover {
             .gap(px(1.))
             .border_b_1()
             .border_color(t.rule);
-        for (i, (_, n)) in r.bars.iter().enumerate() {
+        for (i, (_, n)) in h.bars.iter().enumerate() {
             let mark = self
                 .drag
                 .is_some_and(|(a, b)| (a.min(b)..=a.max(b)).contains(&i));
@@ -932,48 +743,35 @@ impl Discover {
                     ),
             );
         }
-        let (from, to) = self
+        let shown = self
             .drag
-            .map(|(a, b)| slice(&r.bars, a, b))
-            .or_else(|| self.hover.map(|i| slice(&r.bars, i, i)))
+            .or(self.hover.map(|i| (i, i)))
+            .and_then(|(a, b)| slice(h, a, b, self.range))
             .or(self.range)
-            .unwrap_or_else(|| slice(&r.bars, 0, 47));
-        let dates = if r.page.total == 0 && self.range.is_none() {
-            String::new()
-        } else {
-            let span = format!("{} - {}", format::event_time(from), format::event_time(to));
-            if let Some(i) = self.hover
-                && self.drag.is_none()
-            {
-                format!("{span}   {}", format::count(r.bars[i].1))
-            } else {
-                span
-            }
-        };
-        CHART
-            .sized(panel(t), cx)
+            .or_else(|| slice(h, 0, h.bars.len().saturating_sub(1), None));
+        let mut dates = shown.map_or_else(String::new, |(from, to)| {
+            format!("{} - {}", format::event_time(from), format::event_time(to))
+        });
+        if let Some((_, n)) = self.hover.and_then(|i| h.bars.get(i))
+            && self.drag.is_none()
+        {
+            dates.push_str(&format!("   {}", format::count(*n)));
+        }
+        div()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
-            .p(px(10.))
             .gap(px(5.))
-            .child(heading(
-                t!(
-                    "search.matches",
-                    events = format::count(r.page.total),
-                    runs = format::count(r.page.runs)
-                ),
-                t,
-            ))
             .child(
                 plot.on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|s, _, _, cx| {
                         if let Some((a, b)) = s.drag.take()
-                            && let Some(r) = &s.results
+                            && let Some(h) = s.results.as_ref().and_then(|r| r.chart.as_ref())
+                            && let Some(range) = slice(h, a, b, s.range)
                         {
-                            s.range = Some(slice(&r.bars, a, b));
-                            s.preset = 3;
-                            s.load(cx)
+                            s.set_range(Some(range), 3, cx)
                         }
                     }),
                 )
@@ -992,150 +790,23 @@ impl Discover {
                     .text_color(t.ink_muted)
                     .child(dates),
             )
-    }
-    fn rows(&self, r: &Results, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
-        let cells = |time: String, agent: String, event: String, duration: String| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(ROW_HEIGHT - 1.))
-                .px(px(8.))
-                .whitespace_nowrap()
-                .child(div().w(px(178.)).truncate().child(time))
-                .child(div().w(relative(0.22)).truncate().child(agent))
-                .child(div().flex_1().min_w_0().truncate().child(event))
-                .child(div().text_right().child(duration))
-        };
-        let view = cx.entity();
-        let list = if r.page.total == 0 {
-            div()
-                .p(space::PANEL_PAD)
-                .child(t!("search.empty").to_string())
-                .into_any_element()
-        } else {
-            gpui::list(self.scroll.clone(), move |i, _, cx| {
-                view.update(cx, |s, cx| {
-                    if s.results
-                        .as_ref()
-                        .is_some_and(|r| i + 12 >= r.page.rows.len())
-                    {
-                        s.more(cx)
-                    }
-                    let Some(row) = s.results.as_ref().and_then(|r| r.page.rows.get(i)) else {
-                        return div().into_any_element();
-                    };
-                    let current = i == s.selected;
-                    let open = current && s.expanded;
-                    let time = format!(
-                        "{} {}",
-                        if open { "-" } else { "+" },
-                        format::event_time(row.ts)
-                    );
-                    let event = format!(
-                        "{}  {} {}",
-                        row.kind,
-                        row.tool.as_deref().unwrap_or_default(),
-                        format::one_line(
-                            row.target
-                                .as_deref()
-                                .or(row.text.as_deref())
-                                .unwrap_or_default()
-                        )
-                    );
-                    let duration = row
-                        .duration_ms
-                        .map(format::duration)
-                        .unwrap_or_else(|| "-".into());
-                    let line = cells(time, row.agent_type.clone(), event, duration)
-                        .id(("event", i))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(t.soft_tool))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            w.focus(&s.focus, cx);
-                            if s.selected == i {
-                                s.toggle(cx)
-                            } else {
-                                s.select(i);
-                                s.show(cx)
-                            }
-                        }));
-                    let mut block = div()
-                        .border_b_1()
-                        .border_color(t.rule)
-                        .bg(if current { t.soft_hl } else { t.board })
-                        .child(line);
-                    if open {
-                        block = block.child(
-                            div()
-                                .px(px(10.))
-                                .pb(px(8.))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(div().flex_1().min_w_0().truncate().child(format!(
-                                    "{}  {}  {}:{}",
-                                    row.project,
-                                    row.model.as_deref().unwrap_or_default(),
-                                    row.file,
-                                    row.line
-                                )))
-                                .child(button(
-                                    "open-run",
-                                    t!("common.open_run"),
-                                    ButtonKind::Outline,
-                                    true,
-                                    t,
-                                    cx.listener(|s, _, _, cx| s.open_run(cx)),
-                                )),
-                        );
-                    }
-                    block.into_any_element()
-                })
-            })
-            .flex_1()
-            .min_h_0()
             .into_any_element()
-        };
-        let mut table = panel(t)
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .child(
-                cells(
-                    t!("search.time").to_string(),
-                    t!("search.agent").to_string(),
-                    t!("search.event").to_string(),
-                    t!("search.duration").to_string(),
-                )
-                .text(Text::Heading)
-                .pr(px(8. + SCROLLBAR_SPACE))
-                .border_b_1()
-                .border_color(t.frame),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .pr(px(SCROLLBAR_SPACE))
-                    .child(list)
-                    .child(
-                        Scrollbar::vertical(&self.scroll)
-                            .mode(ScrollbarMode::Always)
-                            .viewport_from_layout(),
-                    ),
-            );
+    }
+    fn rows(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let mut table = panel(t).flex().flex_col().flex_1().min_w_0().child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(DataTable::new(&self.table).bordered(false)),
+        );
         if let Some(err) = &self.more_error {
             table = table.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .px(px(8.))
                     .child(err.clone())
                     .child(button(
                         "retry",
@@ -1151,20 +822,50 @@ impl Discover {
                     )),
             );
         } else if self.request.is_some() {
-            table = table.child(t!("search.loading").to_string());
+            table = table.child(div().px(px(8.)).child(t!("search.loading").to_string()));
         }
         let mut body = div().flex().flex_1().min_h_0().child(table);
-        if self.expanded {
-            body = body
-                .child(DETAIL.gap())
-                .child(if self.detail.read(cx).shown().is_some() {
-                    DETAIL.sized(panel(t), cx).child(self.detail.clone())
-                } else {
-                    DETAIL
-                        .sized(panel(t), cx)
-                        .p(space::PANEL_PAD)
-                        .child(t!("search.missing").to_string())
-                })
+        if let Some(line) = &self.open {
+            let shown = self.detail.read(cx).shown().is_some();
+            let run = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(space::PANEL_PAD)
+                .pt(px(10.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text(Text::Caption)
+                        .text_color(t.ink_muted)
+                        .child(line.session.clone()),
+                )
+                .child(button(
+                    "open-run",
+                    t!("common.open_run"),
+                    ButtonKind::Outline,
+                    true,
+                    t,
+                    cx.listener(|s, _, _, cx| s.open_run(cx)),
+                ));
+            let content = if shown {
+                div().flex_1().min_h_0().child(self.detail.clone())
+            } else {
+                div()
+                    .p(space::PANEL_PAD)
+                    .child(t!("search.missing").to_string())
+            };
+            body = body.child(DETAIL.gap()).child(
+                DETAIL
+                    .sized(panel(t), cx)
+                    .flex()
+                    .flex_col()
+                    .child(run)
+                    .child(content),
+            );
         }
         DETAIL.track(body, px(0.))
     }
@@ -1177,7 +878,7 @@ impl Render for Discover {
             .flex()
             .items_center()
             .gap(space::GAP)
-            .child(self.search_input(cx))
+            .child(div().flex_1().min_w_0().child(self.bar.clone()))
             .child(segmented(
                 "range",
                 vec![
@@ -1190,13 +891,12 @@ impl Render for Discover {
                 move |i, _, cx| {
                     view.update(cx, |s, cx| {
                         let now = chrono::Utc::now().timestamp_millis();
-                        s.range = match i {
+                        let range = match i {
                             0 => Some((now - 7 * 86400000, now)),
                             1 => Some((now - 56 * 86400000, now)),
                             _ => None,
                         };
-                        s.preset = i;
-                        s.load(cx)
+                        s.set_range(range, i, cx)
                     })
                     .ok();
                 },
@@ -1207,7 +907,12 @@ impl Render for Discover {
                 ButtonKind::Primary,
                 true,
                 t,
-                cx.listener(|s, _, w, cx| s.submit(w, cx)),
+                cx.listener(|s, _, w, cx| {
+                    s.bar.update(cx, |b, cx| {
+                        b.focus(w, cx);
+                        b.submit(cx)
+                    })
+                }),
             ));
         let root = div()
             .size_full()
@@ -1220,7 +925,13 @@ impl Render for Discover {
             .text_color(t.ink)
             .child(bar);
         let Some(r) = &self.results else {
-            return root.child(self.message.clone());
+            return root.child(
+                div()
+                    .font_family(CODE_FONT)
+                    .flex()
+                    .flex_col()
+                    .children(self.message.lines().map(|l| div().child(l.to_string()))),
+            );
         };
         let main = CHART.track(
             div()
@@ -1230,7 +941,7 @@ impl Render for Discover {
                 .min_w_0()
                 .child(self.chart(r, cx))
                 .child(CHART.gap())
-                .child(self.rows(r, cx)),
+                .child(self.rows(cx)),
             px(0.),
         );
         root.child(
@@ -1251,135 +962,22 @@ impl Render for Discover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn completes_only_the_key_or_value_at_the_caret() {
-        for (query, item, expected) in [
-            (
-                "NOT to|ol:\"two words\" OR kind:x",
-                "tool:",
-                "NOT tool:\"two words\" OR kind:x",
-            ),
-            (
-                "é tool:Re|ad AND model:x",
-                "tool:Read",
-                "é tool:Read AND model:x",
-            ),
-            (
-                "project:\"my p|roject\" tool:x",
-                "project:\"my path\"",
-                "project:\"my path\" tool:x",
-            ),
-            (
-                "project:\"my p|",
-                "project:\"my path\"",
-                "project:\"my path\" ",
-            ),
-            ("NOT se|", "session:", "NOT session:"),
-        ] {
-            let cursor = query.find('|').unwrap();
-            let mut text = query.replace('|', "");
-            let (span, replacement) = completion_edit(&text, cursor, item);
-            text.replace_range(span, &replacement);
-            assert_eq!(text, expected);
-        }
+    fn dragging_either_way_includes_both_bars_inside_the_range() {
+        let h = Histogram {
+            step: 4,
+            bars: vec![(8, 1), (12, 0), (16, 2)],
+        };
+        assert_eq!(slice(&h, 2, 0, None), Some((8, 19)));
+        assert_eq!(slice(&h, 0, 2, Some((10, 17))), Some((10, 17)));
+        assert_eq!(slice(&h, 2, 2, None), Some((16, 19)));
+        assert_eq!(slice(&h, 0, 3, None), None);
     }
 
     #[test]
-    fn field_suggestions_use_query_names() {
-        assert_eq!(field_names("T"), ["tool:", "target:", "text:"]);
-        assert_eq!(field_names("se"), ["session:"]);
-        assert!(field_names("unknown").is_empty());
-    }
-
-    #[test]
-    fn operators_follow_complete_clauses_and_share_prefixes_with_fields() {
-        assert_eq!(clause_suggestions("tool:Read ", ""), ["AND", "OR"]);
-        assert_eq!(clause_suggestions("text:\"two words\" ", "an"), ["AND"]);
-        assert_eq!(clause_suggestions("x ", "o"), ["OR", "origin:"]);
-        assert_eq!(clause_suggestions("x ", "A"), ["AND", "agent_type:"]);
-        for before in ["", "NOT ", "x OR ", "x AND ", "tool: "] {
-            assert!(clause_suggestions(before, "").is_empty());
-            assert_eq!(clause_suggestions(before, "o"), ["origin:"]);
-        }
-        assert_eq!(completion_edit("x o", 3, "OR"), (2..3, "OR ".into()));
-        assert_eq!(completion_edit("x an y", 4, "AND"), (2..4, "AND".into()));
-    }
-    #[test]
-    fn scrollbar_extent_includes_unrendered_rows_after_drag() {
-        let scroll = ListState::new(0, gpui::ListAlignment::Top, px(180.));
-        scroll.reset_with_uniform_height(BATCH, px(ROW_HEIGHT));
-        let initial = scroll.max_offset_for_scrollbar().y;
-        assert_eq!(initial, px(ROW_HEIGHT * BATCH as f32));
-        scroll.scrollbar_drag_started();
-        append_rows(&scroll, BATCH);
-        assert_eq!(scroll.max_offset_for_scrollbar().y, initial);
-        scroll.scrollbar_drag_ended();
-        assert_eq!(scroll.max_offset_for_scrollbar().y, initial * 2.);
-    }
-    #[test]
-    fn sidebar_builds_parseable_clauses() {
-        let query = parse_query(&filter(Field::Session, "two words", true)).unwrap();
-        assert_eq!(query.clauses[0].field, Some(Field::Session));
-        assert_eq!(query.clauses[0].term, Term::Text("two words".into()));
-        assert!(query.clauses[0].negate);
-        // Substring fields and values holding `*` match the whole value literally.
-        for (field, value, expected) in [
-            (Field::Target, "**/*.rs", "target:=**/*.rs"),
-            (Field::Target, "a b", "target:=\"a b\""),
-            (Field::Tool, "Read", "tool:Read"),
-            (Field::Tool, "mcp*x", "tool:=mcp*x"),
-            (Field::Kind, ">x", "kind:\">x\""),
-        ] {
-            let text = filter(field, value, false);
-            assert_eq!(text, expected);
-            let c = &parse_query(&text).unwrap().clauses[0];
-            let term = if expected.contains(":=") {
-                Term::Exact(value.into())
-            } else {
-                Term::Text(value.into())
-            };
-            assert_eq!(c.term, term, "{text}");
-        }
-    }
-    #[test]
-    fn number_fields_and_input_paths_complete() {
-        assert_eq!(field_names("du"), ["duration:"]);
-        assert_eq!(field_names("in"), ["input."]);
-        assert_eq!(
-            field_names("usage.c"),
-            ["usage.cache_read:", "usage.cache_write:"]
-        );
-        assert_eq!(
-            completion_edit("dur", 3, "duration:"),
-            (0..3, "duration:".into())
-        );
-        assert_eq!(
-            completion_edit("duration:", 9, "duration:>"),
-            (0..9, "duration:>".into())
-        );
-        assert_eq!(completion_edit("in", 2, "input."), (0..2, "input.".into()));
-        assert_eq!(
-            completion_edit("tool:Bash input.co", 18, "input.command:"),
-            (10..18, "input.command:".into())
-        );
-        assert_eq!(input_key_parts("input.co"), Some(("", "co")));
-        assert_eq!(
-            input_key_parts("input.edits[0].o"),
-            Some((".edits[0]", "o"))
-        );
-        assert_eq!(input_key_parts("inputs.x"), None);
-        assert_eq!(
-            named_tool("kind:tool_use tool:Bash ").as_deref(),
-            Some("Bash")
-        );
-        assert_eq!(named_tool("NOT tool:Bash"), None);
-        assert!(continues("usage.output:<=") && !continues("tool:Read"));
-    }
-    #[test]
-    fn dragging_either_way_includes_both_bins() {
-        let bars = [(10, 1), (14, 0), (18, 2)];
-        assert_eq!(slice(&bars, 2, 0), (10, 21));
-        assert_eq!(slice(&bars, 0, 2), (10, 21));
-        assert_eq!(slice(&bars, 2, 2), (18, 21));
+    fn the_sidebar_counts_columns_of_the_table() {
+        let q = Query::new("Events", None).unwrap();
+        assert!(FACETS.into_iter().all(|f| q.has_field(f)));
     }
 }

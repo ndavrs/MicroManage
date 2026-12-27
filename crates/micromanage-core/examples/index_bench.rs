@@ -5,11 +5,12 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use micromanage_core::attribution::{run_tokens, segments, time_split};
 use micromanage_core::detect::detect;
 use micromanage_core::index::Index;
+use micromanage_core::search::Query;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -101,22 +102,48 @@ fn main() {
     }
     println!("flags: {kinds:?}");
 
-    let t = Instant::now();
-    let q = micromanage_core::search::parse_query("tool:Read").expect("query");
-    let r = index.search(&q, None, 100, 0).expect("search");
-    let h = index.histogram(&q, None, 60).expect("histogram");
-    let f = index
-        .field_counts(
-            &micromanage_core::search::Query::default(),
-            micromanage_core::search::Field::Tool,
-            10,
-        )
-        .expect("field counts");
-    println!(
-        "search tool:Read: {} matches, {} histogram slices, top tool {:?}, in {:.3} s",
-        r.total,
-        h.len(),
-        f.first(),
-        t.elapsed().as_secs_f64()
-    );
+    // What the Search page reads for a query.
+    let fields = [
+        "agent_type",
+        "tool",
+        "model",
+        "kind",
+        "project",
+        "origin",
+        "session",
+        "target",
+        "is_error",
+        "permission",
+        "stop_reason",
+        "branch",
+        "version",
+    ];
+    for kql in [
+        "Events",
+        "Events | where tool == 'Read'",
+        "Events | where text contains 'fix' or input.command contains 'cargo'",
+        "Events | sort by duration desc",
+        "Events | summarize count() by tool",
+    ] {
+        let t = Instant::now();
+        let q = Query::new(kql, None).expect("query");
+        let search = index
+            .start_search(Default::default(), Duration::from_secs(60))
+            .expect("search");
+        let rows = search.rows(&q, &[], 100).expect("rows");
+        let first = t.elapsed().as_secs_f64();
+        let all = search.summary(&q).expect("summary");
+        search
+            .histogram(&q, all.span.unwrap_or_default(), 60)
+            .expect("histogram");
+        for field in fields {
+            search.facet(&q, field, 7).expect("field counts");
+        }
+        println!(
+            "{kql}: {} of {} rows in {first:.3} s, with every count in {:.3} s",
+            rows.len(),
+            all.rows,
+            t.elapsed().as_secs_f64()
+        );
+    }
 }

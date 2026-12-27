@@ -414,11 +414,9 @@ search:
   edit:
     en: "Edit query"
   hint:
-    en: "Search text or try tool:Read OR tool:Write"
+    en: "Events | where tool == 'Read'"
   filter_hint:
     en: "Alt-click to exclude"
-  event:
-    en: "Event / target"
   empty:
     en: "No events match. Change the query or time range."
   retry:
@@ -426,11 +424,9 @@ search:
   loading:
     en: "Searching..."
   invalid:
-    en: "Check for misplaced operators, missing values, unknown fields, numbers without a valid unit, input paths or unfinished quotes."
+    en: "This query cannot run:"
   title:
     en: "Search"
-  query:
-    en: "Query"
   button:
     en: "Search"
   range_week:
@@ -443,12 +439,6 @@ search:
     en: "%{events} events in %{runs} runs"
   fields:
     en: "Filter by field"
-  time:
-    en: "Time"
-  agent:
-    en: "Agent"
-  duration:
-    en: "Duration"
   show_all:
     en: "Show all"
   show_top:
@@ -457,6 +447,70 @@ search:
     en: "First %{shown} of %{total} values"
   output_tokens:
     en: "%{tokens} output"
+  timed_out:
+    en: "The search was stopped after %{seconds} seconds. Choose a shorter time range or filter more rows out."
+  bad_value:
+    en: "A value in the result cannot be converted, or a number is too large. For example, tostring() works on text and numbers, but not on a whole object such as input."
+  total_rows:
+    en: "%{count} rows of totals"
+  events:
+    en: "%{count} events"
+  no_counts_totals:
+    en: "Not available: this query returns totals, not events."
+  no_counts_ts:
+    en: "Not available: the result has no ts column, or the query changed it."
+  suggest_keys:
+    en: "↓"
+  suggest:
+    en: "In the query: show or move through suggestions"
+  accept_keys:
+    en: "Tab"
+  accept:
+    en: "In the query: accept the suggestion"
+
+kql:
+  title:
+    en: "Queries in KQL"
+  filter:
+    query:
+      en: "Events | where tool == 'Read' and kind == 'tool_use'"
+    what:
+      en: "Calls of one tool. Text matches the whole value, with case. Use =~ to ignore case."
+  text:
+    query:
+      en: "Events | where text contains 'urgent' or target endswith '.rs'"
+    what:
+      en: "Part of a value, without case. startswith works the same way."
+  path:
+    query:
+      en: "Events | where input.command contains 'cargo test'"
+    what:
+      en: "A field of the call's input. Use tolong(input.timeout) > 5000 for numbers."
+  failed:
+    query:
+      en: "Events | where is_error == 'true' and ts > ago(7d)"
+    what:
+      en: "Failed calls of the last 7 days, with their results."
+  slow:
+    query:
+      en: "Events | where kind == 'tool_use' and duration > 30s | sort by duration"
+    what:
+      en: "Slow calls, slowest first."
+  columns:
+    query:
+      en: "Events | project id, ts, tool, input.command, duration"
+    what:
+      en: "Chosen columns. Keep id, and a row still opens its transcript line."
+  totals:
+    query:
+      en: "Events | summarize events = count(), slowest = max(duration) by tool"
+    what:
+      en: "Totals per tool. Rows of totals open no line."
+  daily:
+    query:
+      en: "Events | summarize sum(usage_output) by bin(ts, 1d), model"
+    what:
+      en: "Output tokens per model and UTC day."
 
 source:
   title:

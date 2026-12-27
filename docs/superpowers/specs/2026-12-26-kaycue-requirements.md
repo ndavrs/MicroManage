@@ -1,6 +1,6 @@
 # What MicroManage needs from KayCue (T-62)
 
-Date: 2026-12-26 · Status: 1 and 2 are built in KayCue 0.2.0. Booleans stored as text are still open.
+Date: 2026-12-26 · Status: 1 and 2 are built in KayCue 0.2.0. Booleans stored as text, a key column, and text search in a whole JSON value are still open.
 
 MicroManage's Search will take KQL through KayCue (D-21, D-40). Two features are missing in KayCue:
 
@@ -120,3 +120,21 @@ A Search result row opens its transcript line through `events.id`. A user's `pro
 - A user column with the same name does not replace it.
 
 Until KayCue has this, Search opens a row only when `id` is still in the result, and does nothing for rows without it (D-46). Totals open nothing (D-40).
+
+## Text search in a whole JSON value (requested 2026-12-27)
+
+Status: not in KayCue yet. KayCue 0.2.0 makes `tostring()` of an object or array fail on purpose, because each database writes the same JSON as different text.
+
+All three of these must work, as they do in Kusto. Today only the first does:
+
+| Query | KayCue 0.2.0 |
+|---|---|
+| `where tostring(input.command) contains 'cargo'` | works |
+| `where tostring(input) contains 'cargo'` | passes `check`, then fails with "integer overflow" when it runs |
+| `where input contains 'cargo'` | the same |
+
+- The same applies to an object or array inside the value, such as `input.edits`, and to `startswith`, `endswith` and their variants.
+- KayCue decides how to keep the results the same on every database, for example with one fixed text form for JSON, or how to document what differs.
+- If a form of this stays unsupported, `check` reports it where it can, instead of letting the query fail in the database.
+
+MicroManage does not work around this with a second text column for the input. Until KayCue has it, users name the field, such as `input.command contains 'cargo'`.

@@ -3220,6 +3220,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "kaycue"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64aaa354e7f4a2c9449fddbd949dac1a45b20d9a3bac15d70d960c89e88e2c45"
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3580,6 +3586,7 @@ name = "micromanage-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "kaycue",
  "rayon",
  "rusqlite",
  "serde",

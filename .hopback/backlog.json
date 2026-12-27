@@ -1072,10 +1072,11 @@
       "description": "Part 1 of the KayCue integration (replaces T-62; D-21, D-39, D-41). In micromanage-core/src/search: describe the events table to KayCue as the table Events. Depend on kaycue = \"=0.2.0\" from crates.io (the crate is kaycue, not kaycue-core), and check that scripts/check-deps.sh passes. Columns: ts as datetime with Storage::Integer(Milliseconds); duration as timespan in milliseconds, with source duration_ms; session with source session_id; input as dynamic, with known paths such as command, pattern, file_path, prompt, description and subagent_type; is_error as a string, so users write is_error == 'true' (D-42); the token columns under their own names, such as usage_input (D-43); id, path and line visible. Compile with Dialect::Sqlite, run Dialect::session_setup on each connection, and let a new query or a timeout interrupt a slow one through SQLite's interrupt. The time range picker's range applies before the user's query, as where ts between (...) after the table, so the events_ts index is used. Return the result's columns with their KayCue types and the rows. Replace the field:value parser in query.rs. Tests: fixture index, golden SQL for a few queries, and a test that the range uses the index (EXPLAIN QUERY PLAN).",
       "type": "feature",
       "priority": "medium",
-      "status": "planned",
+      "status": "completed",
       "rank": 63,
       "created_at": "2026-12-26T18:38:44.536367Z",
-      "updated_at": "2026-12-26T18:38:44.536367Z",
+      "updated_at": "2026-12-26T19:22:29.446941548Z",
+      "completed_at": "2026-12-26T19:22:29.446941548Z",
       "source_session": "20261226T182553Z-15fe0c",
       "recorded_by": "claude-code",
       "origin": "user_requested"
@@ -1086,13 +1087,14 @@
       "description": "Part 2 of the KayCue integration. The histogram, the field sidebar's counts and values, distinct counts and the next page are built today from the parsed field:value query. Build each by adding KQL steps after the user's query and compiling that through KayCue, for example | summarize count() by bin(ts, \u003cstep\u003e), | summarize count() by tool | top N by count_, | summarize dcount(tool). Paging continues after the last row shown. When the user's query ends in totals (summarize, distinct, count) or its result has no ts, the histogram and sidebar say they are not available for this query instead of guessing. Tests for each, and for a query that ends in totals.",
       "type": "feature",
       "priority": "medium",
-      "status": "planned",
+      "status": "completed",
       "rank": 64,
       "depends_on": [
         "T-63"
       ],
       "created_at": "2026-12-26T18:38:44.718655Z",
-      "updated_at": "2026-12-26T18:38:44.718655Z",
+      "updated_at": "2026-12-26T19:22:29.454161948Z",
+      "completed_at": "2026-12-26T19:22:29.454161948Z",
       "source_session": "20261226T182553Z-15fe0c",
       "recorded_by": "claude-code",
       "origin": "user_requested"
@@ -1103,13 +1105,14 @@
       "description": "Part 3 of the KayCue integration (replaces the T-38 completion code). The bar starts filled with 'Events | ' before the user types, and the table name is required (D-44). Translator::check gives the error highlighting at each diagnostic's span. KayCue's message is shown as it is, inside MicroManage's own text from strings.yml (D-45). Translator::complete gives field, function and operator completions; MicroManage adds its own value suggestions from the index (tool names, projects, models) to the same list. Translator::hover gives hover text. Clicking a value in the field sidebar adds | where \u003cfield\u003e == '\u003cvalue\u003e' (or !=), with the value quoted and escaped. Wildcard habits map to startswith, endswith, contains or matches regex (D-40). UI text in strings.yml.",
       "type": "feature",
       "priority": "medium",
-      "status": "planned",
+      "status": "completed",
       "rank": 65,
       "depends_on": [
         "T-63"
       ],
       "created_at": "2026-12-26T18:38:44.9095003Z",
-      "updated_at": "2026-12-26T18:38:44.9095003Z",
+      "updated_at": "2026-12-26T19:22:29.459599705Z",
+      "completed_at": "2026-12-26T19:22:29.459599705Z",
       "source_session": "20261226T182553Z-15fe0c",
       "recorded_by": "claude-code",
       "origin": "user_requested"
@@ -1120,13 +1123,14 @@
       "description": "Part 4 of the KayCue integration (covers the cancelled T-40). The results table shows the columns and types the query returns, in order: dynamic as JSON text, datetimes in the app's format, timespans as durations. A row opens its transcript line only when id is still in the result. Rows without id, and totals from summarize, distinct or count, open nothing and show no hint (D-40, D-46). When KayCue can carry a key column through the query (requested in docs/superpowers/specs/2026-12-26-kaycue-requirements.md), declare id as the key so every plain row opens.",
       "type": "feature",
       "priority": "medium",
-      "status": "planned",
+      "status": "completed",
       "rank": 66,
       "depends_on": [
         "T-63"
       ],
       "created_at": "2026-12-26T18:38:45.070624Z",
-      "updated_at": "2026-12-26T18:38:45.070624Z",
+      "updated_at": "2026-12-26T19:22:29.465451888Z",
+      "completed_at": "2026-12-26T19:22:29.465451888Z",
       "source_session": "20261226T182553Z-15fe0c",
       "recorded_by": "claude-code",
       "origin": "user_requested"
@@ -1137,7 +1141,7 @@
       "description": "Part 5 of the KayCue integration. Update the query help and shortcuts for KQL, with examples that use Events | where ..., the renamed columns, input paths and is_error == 'true'. Migrate the discover.rs tests from field:value to KQL. Remove the field:value code and the T-38 completion code. Record in the Search spec what was built and where it differs. T-62's description has the background (gaps a to d) and is kept, cancelled, for reference.",
       "type": "improvement",
       "priority": "medium",
-      "status": "planned",
+      "status": "completed",
       "rank": 67,
       "depends_on": [
         "T-63",
@@ -1146,8 +1150,23 @@
         "T-66"
       ],
       "created_at": "2026-12-26T18:38:45.2259804Z",
-      "updated_at": "2026-12-26T18:38:52.4041772Z",
+      "updated_at": "2026-12-26T19:22:29.471654406Z",
+      "completed_at": "2026-12-26T19:22:29.471654406Z",
       "source_session": "20261226T182553Z-15fe0c",
+      "recorded_by": "claude-code",
+      "origin": "user_requested"
+    },
+    {
+      "id": "T-68",
+      "title": "Update the KayCue integration once its open requests are built",
+      "description": "Wait for a KayCue release on crates.io with the open requests in docs/superpowers/specs/2026-12-26-kaycue-requirements.md, then raise the kaycue pin in Cargo.toml. Text search in a whole JSON value (D-47): give the test a_value_that_cannot_be_converted_is_named another failing query, add tests for the three query forms, correct search.bad_value in strings.yml, and add the form to the README. Booleans stored as text (D-42): declare is_error as Bool, let the sidebar count and filter Booleans, and change the examples to 'where is_error'. Key column (D-46): declare id as the key, open rows through it, and drop the check for a redefined id if KayCue makes it unnecessary. Rerun the golden SQL test and examples/index_bench. Mark the requests as done in the two spec files.",
+      "type": "improvement",
+      "priority": "low",
+      "status": "planned",
+      "rank": 68,
+      "created_at": "2026-12-27T08:23:38.479357333Z",
+      "updated_at": "2026-12-27T08:23:38.479357333Z",
+      "source_session": "20261226T184206Z-aeebe8",
       "recorded_by": "claude-code",
       "origin": "user_requested"
     }
