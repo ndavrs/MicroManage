@@ -1,12 +1,19 @@
 {
   "schema_version": 1,
-  "revision": 114,
-  "updated_at": "2026-12-26T19:22:44.237869585Z",
+  "revision": 115,
+  "updated_at": "2026-12-27T08:23:38.55340094Z",
   "updated_by": {
     "session": "20261226T184206Z-aeebe8",
     "agent": "claude-code"
   },
   "project_status": "active",
   "mode": "between_features",
-  "bottom_line": "Search now takes KQL through KayCue 0.2.0 (T-63 to T-67 done), on branch claude/gallant-mendel-v04c2f, not merged yet. No task is left in the backlog. Three KayCue gaps limit Search: matches regex, booleans stored as text, and a key column carried through the query."
+  "bottom_line": "Search takes KQL through KayCue 0.2.0 (T-63 to T-67 done and merged into main). The only open task is T-68, low priority, which waits for KayCue: text search in a whole JSON value, booleans stored as text, and a key column carried through the query.",
+  "blockers": [
+    "T-68 waits for a KayCue release with the three open requests."
+  ],
+  "recommended_next": {
+    "task_id": "T-68",
+    "reason": "The only open task. It can start once KayCue has released the open requests."
+  }
 }

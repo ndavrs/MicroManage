@@ -1155,6 +1155,20 @@
       "source_session": "20261226T182553Z-15fe0c",
       "recorded_by": "claude-code",
       "origin": "user_requested"
+    },
+    {
+      "id": "T-68",
+      "title": "Update the KayCue integration once its open requests are built",
+      "description": "Wait for a KayCue release on crates.io with the open requests in docs/superpowers/specs/2026-12-26-kaycue-requirements.md, then raise the kaycue pin in Cargo.toml. Text search in a whole JSON value (D-47): give the test a_value_that_cannot_be_converted_is_named another failing query, add tests for the three query forms, correct search.bad_value in strings.yml, and add the form to the README. Booleans stored as text (D-42): declare is_error as Bool, let the sidebar count and filter Booleans, and change the examples to 'where is_error'. Key column (D-46): declare id as the key, open rows through it, and drop the check for a redefined id if KayCue makes it unnecessary. Rerun the golden SQL test and examples/index_bench. Mark the requests as done in the two spec files.",
+      "type": "improvement",
+      "priority": "low",
+      "status": "planned",
+      "rank": 68,
+      "created_at": "2026-12-27T08:23:38.479357333Z",
+      "updated_at": "2026-12-27T08:23:38.479357333Z",
+      "source_session": "20261226T184206Z-aeebe8",
+      "recorded_by": "claude-code",
+      "origin": "user_requested"
     }
   ]
 }
