@@ -449,6 +449,7 @@ impl Shell {
             rows.extend(KQL_HELP.into_iter().map(|key| {
                 div()
                     .py(px(4.))
+                    .font_family(crate::theme::CODE_FONT)
                     .border_b_1()
                     .border_color(t.rule)
                     .child(div().text(Text::Data).child(k(&format!("kql.{key}.query"))))

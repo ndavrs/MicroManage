@@ -823,6 +823,35 @@
       "updated_at": "2026-12-27T05:04:18.204903278Z",
       "source_session": "20261226T184206Z-aeebe8",
       "recorded_by": "claude-code"
+    },
+    {
+      "id": "F-57",
+      "type": "bug",
+      "text": "Why is the search bar gray? It is unreadable compared to the rest of the UI.",
+      "about": [
+        "T-65"
+      ],
+      "status": "accepted",
+      "note": "The bar uses the panel colour and border, and matches the height of the buttons.",
+      "created_at": "2026-12-27T07:17:23.527031324Z",
+      "updated_at": "2026-12-27T07:17:23.527031324Z",
+      "source_session": "20261226T184206Z-aeebe8",
+      "recorded_by": "claude-code"
+    },
+    {
+      "id": "F-58",
+      "type": "bug",
+      "text": "The () looks like [] in the font you have selected. I think you have to use the other font.",
+      "about": [
+        "T-65",
+        "T-67"
+      ],
+      "status": "accepted",
+      "note": "Queries, result text, JSON, KayCue's messages and the query help use the code font.",
+      "created_at": "2026-12-27T07:17:23.533386415Z",
+      "updated_at": "2026-12-27T07:17:23.533386415Z",
+      "source_session": "20261226T184206Z-aeebe8",
+      "recorded_by": "claude-code"
     }
   ]
 }

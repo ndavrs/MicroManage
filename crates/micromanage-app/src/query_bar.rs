@@ -18,7 +18,7 @@ use micromanage_core::time::Ts;
 use rust_i18n::t;
 
 use crate::store::Store;
-use crate::theme::{Text, TextStyle, panel, tokens};
+use crate::theme::{CODE_FONT, Text, TextStyle, panel, tokens};
 
 /// How long typing rests before the index is asked for values.
 const PAUSE: Duration = Duration::from_millis(120);
@@ -388,6 +388,7 @@ impl QueryBar {
 
 impl Render for QueryBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
         let below = if !self.menu.found.items.is_empty() {
             Some(self.render_menu(cx).into_any_element())
         } else {
@@ -399,7 +400,15 @@ impl Render for QueryBar {
             .id("query-bar")
             .relative()
             .w_full()
-            .child(Input::new(&self.input))
+            // Everything here is query text, whose brackets the UI font blurs.
+            .font_family(CODE_FONT)
+            .child(
+                Input::new(&self.input)
+                    .min_h(px(32.))
+                    .bg(t.board)
+                    .border_color(t.frame)
+                    .text_size(px(13.)),
+            )
             .child(self.underlines(cx))
             // The input turns these keys into actions, which come before key events.
             .capture_action(cx.listener(|s, _: &MoveDown, _, cx| {

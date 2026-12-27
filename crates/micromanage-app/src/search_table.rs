@@ -9,7 +9,7 @@ use micromanage_core::search::{Cell, ResultColumn, Row, ScalarType};
 use rust_i18n::t;
 
 use crate::format;
-use crate::theme::{space, tokens};
+use crate::theme::{CODE_FONT, space, tokens};
 
 /// What the table asks of the page.
 pub enum RowEvent {
@@ -165,10 +165,13 @@ impl TableDelegate for Rows {
             .truncate()
             .text_color(tokens(cx).ink)
             .child(text(&r.cells[col], &c.name));
-        let cell: AnyElement = if is_number(c.ty) {
-            cell.text_right().into_any_element()
-        } else {
-            cell.into_any_element()
+        let cell: AnyElement = match c.ty {
+            ty if is_number(ty) => cell.text_right().into_any_element(),
+            // Transcript text, paths and JSON.
+            ScalarType::String | ScalarType::Dynamic => {
+                cell.font_family(CODE_FONT).into_any_element()
+            }
+            _ => cell.into_any_element(),
         };
         cell
     }

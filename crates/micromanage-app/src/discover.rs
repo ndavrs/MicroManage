@@ -12,7 +12,7 @@ use crate::{
     query_bar::{QueryBar, Submitted},
     search_table::{RowEvent, Rows},
     store::{Changed, Store},
-    theme::{Text, TextStyle, panel, space, tokens},
+    theme::{CODE_FONT, Text, TextStyle, panel, space, tokens},
     widgets::{ButtonKind, button, heading, segmented},
 };
 use gpui::{
@@ -927,6 +927,7 @@ impl Render for Discover {
         let Some(r) = &self.results else {
             return root.child(
                 div()
+                    .font_family(CODE_FONT)
                     .flex()
                     .flex_col()
                     .children(self.message.lines().map(|l| div().child(l.to_string()))),
