@@ -20,40 +20,116 @@ const REQUEST: Duration = Duration::from_secs(5);
 /// The longest request read.
 const LONGEST: u64 = 1024 * 1024;
 
+pub use crate::agents::AgentRun;
+pub use crate::lifetime::Message;
+
+/// The panel under a run's timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Tab {
+pub enum RunPanel {
+    /// Findings, ratios against the group, and measures.
     Findings,
-    Runs,
-    Agents,
-    /// Before / after: two versions of an agent definition.
-    Compare,
+    TokensPerAgent,
+    TokensPerTurn,
+}
+
+/// How the context of an agent is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextView {
+    /// A row per item, in order of arrival.
+    ByArrival,
+    /// A row per item, the largest first.
+    BySize,
+    /// A stack per step, whose height is the context's size.
+    Stacked,
+}
+
+/// The tabs of the Agents page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentsView {
+    /// Runs by time and wall time or tokens, with what the selected runs have
+    /// in common beside it.
+    Heatmap,
+    /// The weekly median and p90.
+    Trend,
+    /// What each tool returned, and how much of it was referenced later.
+    ToolOutputs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Measure {
+    WallTime,
+    Tokens,
+}
+
+/// Where a Lifetime page opens. Everything counts from 0.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextAt {
+    pub step: Option<usize>,
+    /// An index into `LifetimePage::rows`.
+    pub item: Option<usize>,
+    /// A call's `tool_use` id. Its result is selected.
+    pub call: Option<String>,
+    /// Open the selected item's text, or both calls of the flag.
+    pub open: bool,
+    /// The flagged call's id, then the earlier one's.
+    pub flag: Option<(String, String)>,
+    pub view: Option<ContextView>,
+    /// Open a message between the agent and its parent.
+    pub message: Option<(Message, usize)>,
 }
 
 /// What the window opens. Agents are indices into the session's agents. Steps
-/// count from 0 here, and from 1 in the tools and on the page.
+/// and items count from 0 here, and from 1 in the tools and on the page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "page", rename_all = "snake_case")]
 pub enum Show {
-    Tab {
-        tab: Tab,
+    Findings {
         /// The project's slug.
         project: Option<String>,
-        /// An agent type on Findings, or an agent group on Agents.
         agent: Option<String>,
+    },
+    /// One finding with the calls that prove it.
+    Finding {
+        /// See [`crate::finding`].
+        id: String,
+        /// The match to open, from 0.
+        at: usize,
+    },
+    Runs {
+        project: Option<String>,
     },
     Run {
         session: String,
         agent: Option<usize>,
         /// A call's `tool_use` id, selected on the timeline.
         call: Option<String>,
+        panel: Option<RunPanel>,
     },
     Context {
         session: String,
         agent: usize,
-        step: Option<usize>,
-        /// A call's `tool_use` id. Its result is selected.
-        call: Option<String>,
+        at: ContextAt,
+    },
+    Agents {
+        project: Option<String>,
+        group: Option<String>,
+        view: AgentsView,
+        measure: Option<Measure>,
+        /// Runs to select.
+        runs: Vec<AgentRun>,
+        /// A tool to open on the tool outputs tab.
+        tool: Option<String>,
+    },
+    Compare {
+        project: String,
+        group: String,
+        file: String,
+        /// The two commits.
+        versions: Option<[String; 2]>,
     },
     Lines {
         file: String,
@@ -163,6 +239,7 @@ mod tests {
             session: "s-solo".into(),
             agent: Some(0),
             call: None,
+            panel: None,
         };
         assert!(matches!(send(cache.path(), &show), Err(ShowError::NotOpen)));
 

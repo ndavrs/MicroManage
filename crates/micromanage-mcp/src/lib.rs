@@ -11,8 +11,11 @@
 //! Like the app, this crate computes no metrics and opens no network
 //! connection.
 
+mod agents;
 mod data;
+pub mod finding;
 mod json;
+mod lifetime;
 mod read;
 mod server;
 pub mod show;

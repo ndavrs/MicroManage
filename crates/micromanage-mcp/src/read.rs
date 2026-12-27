@@ -1,13 +1,10 @@
-//! The silent tools. Each one reads the server's own index and returns core's
+//! The silent tools for runs, findings, search and transcript lines. Each one reads the server's own index and returns core's
 //! numbers. Nothing here can change what the app's window shows.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use micromanage_core::breakdown::{Call, Lane, breakdown};
-use micromanage_core::context::NotRecorded;
-use micromanage_core::history::{self, Metric, RunRow};
-use micromanage_core::lifetime_page::{Kind, LifetimePage, Name, Row, load_page};
 use micromanage_core::prices::default_table;
 use micromanage_core::run::Session;
 use micromanage_core::search::{Query, ScalarType};
@@ -17,12 +14,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::data::{Data, Result};
-use crate::json::{cell, cut, estimate, finding, sources, split, time, tokens, version};
+use crate::finding::{Found, find, member_id, rollup_id};
+use crate::json::{cell, cut, estimate, finding, measures, ratios, sources, split, time, tokens};
 
 /// The time one search has, as in the app.
 const SEARCH_LIMIT: Duration = Duration::from_secs(30);
 /// The most rows or lines one call returns.
-const MOST: usize = 500;
+pub const MOST: usize = 500;
+/// Matches shown with each finding in a list. `get_finding` gives them all.
+const MATCHES: usize = 2;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct Status {
@@ -74,14 +74,12 @@ pub struct ListFindings {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct AgentHistory {
-    /// The agent group. Leave it out to list the groups.
-    pub group: Option<String>,
-    /// A project's `id` from `status`.
-    pub project: Option<String>,
-    /// How many runs to return, 20 unless given, at most 500.
+pub struct GetFinding {
+    /// A finding's `id` from `list_findings` or `get_run`.
+    pub id: String,
+    /// How many matches to return, 50 unless given, at most 500.
     pub limit: Option<usize>,
-    /// How many runs to skip.
+    /// How many matches to skip.
     #[serde(default)]
     pub offset: usize,
 }
@@ -112,29 +110,12 @@ pub struct ReadLines {
     pub max_chars: Option<usize>,
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct GetContext {
-    /// The run's session id.
-    pub session: String,
-    /// The agent's number in `get_run`. 0 is the top-level agent.
-    #[serde(default)]
-    pub agent: usize,
-    /// List what was in the context at this step, counted from 1. Without it,
-    /// the result lists the steps.
-    pub step: Option<usize>,
-    /// How many steps or items to return, 100 unless given, at most 500.
-    pub limit: Option<usize>,
-    /// How many to skip.
-    #[serde(default)]
-    pub offset: usize,
-}
-
-fn page<T>(all: Vec<T>, offset: usize, limit: Option<usize>, default: usize) -> Vec<T> {
+pub fn page<T>(all: Vec<T>, offset: usize, limit: Option<usize>, default: usize) -> Vec<T> {
     let limit = limit.unwrap_or(default).min(MOST);
     all.into_iter().skip(offset).take(limit).collect()
 }
 
-fn text(e: impl std::fmt::Display) -> String {
+pub fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
@@ -212,7 +193,7 @@ pub fn list_runs(data: &mut Data, a: ListRuns) -> Result<Value> {
     Ok(json!({ "total": total, "order": "newest first", "runs": rows }))
 }
 
-fn call(c: &Call) -> Value {
+pub fn call(c: &Call) -> Value {
     json!({
         "id": c.id,
         "tool": c.name,
@@ -261,8 +242,21 @@ pub fn get_run(data: &mut Data, a: GetRun) -> Result<Value> {
         .into_iter()
         .filter(|(m, _)| a.agent.is_none_or(|i| m.index == i))
         .map(|(m, f)| {
-            let mut v = finding(f);
+            let mut v = finding(f, 0, MATCHES);
+            v["id"] = member_id(m, f).into();
             v["agent"] = m.index.into();
+            v
+        })
+        .collect();
+    let agents: Vec<Value> = (b.lanes.iter())
+        .map(|l| {
+            let mut v = lane(l, a.sources);
+            let mut members = snap.findings.members.iter();
+            if let Some(m) = members.find(|m| m.session == a.session && m.index == l.agent) {
+                v["group"] = m.group.clone().into();
+                v["ratios"] = ratios(&snap.findings, m);
+                v["measures"] = measures(m);
+            }
             v
         })
         .collect();
@@ -279,7 +273,7 @@ pub fn get_run(data: &mut Data, a: GetRun) -> Result<Value> {
         "tokens": tokens(&b.tokens.value),
         "cost": estimate(&b.estimate),
         "tool_calls": b.calls,
-        "agents": b.lanes.iter().map(|l| lane(l, a.sources)).collect::<Vec<_>>(),
+        "agents": agents,
         "findings": findings,
     });
     if a.sources {
@@ -331,7 +325,8 @@ pub fn list_findings(data: &mut Data, a: ListFindings) -> Result<Value> {
     let rows: Vec<Value> = page(ranking.iter().collect(), a.offset, a.limit, 20)
         .into_iter()
         .map(|r| {
-            let mut v = finding(&r.finding);
+            let mut v = finding(&r.finding, 0, MATCHES);
+            v["id"] = rollup_id(a.project.as_deref(), a.agent.as_deref(), r).into();
             v["group"] = r.group.clone().into();
             v["affected_runs"] = r.affected.into();
             v["runs_of_group"] = r.total.into();
@@ -346,74 +341,28 @@ pub fn list_findings(data: &mut Data, a: ListFindings) -> Result<Value> {
     }))
 }
 
-fn stats(rows: &[&RunRow], m: Metric) -> Value {
-    let values: Vec<f64> = rows.iter().map(|r| r.metric(m)).collect();
-    history::stats(&values).map_or(
-        Value::Null,
-        |s| json!({ "runs": s.n, "median": s.median, "p90": s.p90, "min": s.min, "max": s.max }),
-    )
+pub fn get_finding(data: &mut Data, a: GetFinding) -> Result<Value> {
+    let snap = data.snapshot()?;
+    let found = find(&snap.findings, &a.id).ok_or_else(|| no_finding(&a.id))?;
+    let mut v = finding(found.finding(), a.offset, a.limit.unwrap_or(50).min(MOST));
+    v["id"] = a.id.into();
+    v["sources"] = sources(&found.finding().sources);
+    match found {
+        Found::Rollup(r) => {
+            v["group"] = r.group.clone().into();
+            v["affected_runs"] = r.affected.into();
+            v["runs_of_group"] = r.total.into();
+        }
+        Found::Member(m, _) => {
+            v["session"] = m.session.clone().into();
+            v["agent"] = m.index.into();
+        }
+    }
+    Ok(v)
 }
 
-pub fn agent_history(data: &mut Data, a: AgentHistory) -> Result<Value> {
-    known_project(data, a.project.as_deref())?;
-    let snap = data.snapshot()?;
-    let scoped: Vec<RunRow> = snap
-        .history
-        .iter()
-        .filter(|r| a.project.as_ref().is_none_or(|p| r.project == *p))
-        .cloned()
-        .collect();
-    let Some(group) = a.group else {
-        let groups: Vec<Value> = history::keys(&scoped)
-            .into_iter()
-            .map(|(name, runs)| json!({ "group": name, "runs": runs }))
-            .collect();
-        return Ok(json!({ "groups": groups }));
-    };
-    let mut rows: Vec<&RunRow> = history::group_rows(&scoped, Some(&group))
-        .map(|(_, r)| r)
-        .collect();
-    if rows.is_empty() {
-        return Err(format!(
-            "No run is in the group {group}. Call agent_history without a group to list them."
-        ));
-    }
-    rows.sort_by(|x, y| (y.start, &x.session_id, x.agent).cmp(&(x.start, &y.session_id, y.agent)));
-    let summary = json!({
-        "wall_ms": stats(&rows, Metric::WallMs),
-        "total_tokens": stats(&rows, Metric::TotalTokens),
-        "output_tokens": stats(&rows, Metric::OutputTokens),
-        "tool_calls": stats(&rows, Metric::ToolCalls),
-    });
-    let total = rows.len();
-    let runs: Vec<Value> = page(rows, a.offset, a.limit, 20)
-        .into_iter()
-        .map(|r| {
-            json!({
-                "session": r.session_id,
-                "agent": r.agent,
-                "agent_type": r.agent_type,
-                "project": r.project,
-                "file": r.file,
-                "start": time(r.start),
-                "time": split(&r.split),
-                "tokens": tokens(&r.tokens),
-                "tool_calls": r.tool_counts,
-                "model": r.model,
-                "brief_chars": r.brief_chars,
-                "definition_version": version(&r.version),
-                "claude_md_version": version(&r.claude_md),
-                "claude_code": r.claude_code,
-            })
-        })
-        .collect();
-    Ok(json!({
-        "group": group,
-        "total": total,
-        "order": "newest first",
-        "summary": summary,
-        "runs": runs,
-    }))
+pub fn no_finding(id: &str) -> String {
+    format!("No finding has the id {id}. Ids change when the findings do. See list_findings.")
 }
 
 fn type_name(t: ScalarType) -> &'static str {
@@ -441,8 +390,8 @@ pub fn search(data: &mut Data, a: SearchEvents) -> Result<Value> {
     let q = query(&a.query)?;
     let max = a.max_chars.unwrap_or(500);
     let limit = a.limit.unwrap_or(50).min(MOST);
-    let search = data
-        .index()?
+    let mut index = data.index()?;
+    let search = index
         .start_search(Arc::default(), SEARCH_LIMIT)
         .map_err(text)?;
     let total = search.summary(&q).map_err(text)?.rows;
@@ -488,112 +437,4 @@ pub fn lines(data: &mut Data, a: ReadLines) -> Result<Value> {
         .map(|(i, l)| json!({ "line": i + 1, "text": cut(l, max) }))
         .collect();
     Ok(json!({ "file": a.file, "lines_in_file": all.len(), "lines": lines }))
-}
-
-fn kind_name(k: Kind) -> &'static str {
-    match k {
-        Kind::System => "system_prompt",
-        Kind::Tools => "tool_definitions",
-        Kind::Message => "message",
-        Kind::Output => "agent_output",
-        Kind::Result => "tool_result",
-        Kind::Started => "subagent_started",
-        Kind::Handback => "handback",
-        Kind::Note => "note",
-    }
-}
-
-fn item_name(n: &Name) -> Value {
-    match n {
-        Name::System => json!("system prompt"),
-        Name::Tools => json!("tool definitions"),
-        Name::Call { tool, target } => json!({ "tool": tool, "target": cut(target, 300) }),
-        Name::Brief { from } => json!({ "brief_from_agent": from }),
-        Name::FollowUp { from } => json!({ "message_from_agent": from }),
-        Name::Handback { from } => json!({ "handback_from_agent": from }),
-        Name::Started { agent } => json!({ "started_agent": agent }),
-        Name::User => json!("user message"),
-        Name::Output { step } => json!({ "output_of_step": step.map(|s| s + 1) }),
-        Name::Text(s) => json!(cut(s, 300)),
-    }
-}
-
-fn item(r: &Row, step: usize) -> Value {
-    json!({
-        "kind": kind_name(r.kind),
-        "name": item_name(&r.name),
-        "chars": r.chars,
-        "arrived_at_step": r.first + 1,
-        "referenced_at_steps": r.marks.iter().map(|s| s + 1).collect::<Vec<_>>(),
-        "no_later_reference_seen": r.is_pale(step),
-        "sources": sources(&r.sources),
-    })
-}
-
-fn step(p: &LifetimePage, i: usize) -> Value {
-    let s = &p.life.steps[i];
-    json!({
-        "step": i + 1,
-        "start": time(s.start.ts),
-        "model": s.model,
-        "context_chars": s.context.as_ref().ok().map(|c| c.chars.value),
-        "prompt_tokens": s.cache.prompt,
-        "cache_read_tokens": s.cache.read,
-        "cache_cut_short": s.cache.cut,
-        "after_compaction": !s.compactions.is_empty(),
-        "calls": s.tool_uses.iter().map(|u| json!({ "id": u.id, "tool": u.name }))
-            .collect::<Vec<_>>(),
-        "sources": sources(&s.usage.sources),
-    })
-}
-
-fn not_recorded(why: &NotRecorded) -> String {
-    let why = match why {
-        NotRecorded::NoReference => {
-            "its response names no request, as in Claude Code versions before 2.1.317".to_string()
-        }
-        NotRecorded::NoRequest => "a request it builds on is missing".to_string(),
-        NotRecorded::NoMessage { .. } => "a message it refers to is missing".to_string(),
-        NotRecorded::NoShape => "its system prompt and tools are missing".to_string(),
-        NotRecorded::UnknownFormat { line, reason } => {
-            format!("line {} has an unknown format: {reason}", line.line)
-        }
-    };
-    format!("The transcript does not record the context of this step: {why}.")
-}
-
-pub fn context(data: &mut Data, a: GetContext) -> Result<Value> {
-    let session = data.session(&a.session)?;
-    if a.agent >= session.agents.len() {
-        return Err(no_agent(&session, a.agent));
-    }
-    let p = load_page(&session, a.agent).map_err(text)?;
-    let total = p.life.steps.len();
-    let Some(n) = a.step else {
-        let steps = page((0..total).collect(), a.offset, a.limit, 100);
-        return Ok(json!({
-            "session": a.session,
-            "agent": a.agent,
-            "steps_total": total,
-            "peak_context_chars": p.peak.as_ref().map(|c| c.value),
-            "steps": steps.into_iter().map(|i| step(&p, i)).collect::<Vec<_>>(),
-        }));
-    };
-    let i = n
-        .checked_sub(1)
-        .filter(|i| *i < total)
-        .ok_or_else(|| format!("The agent has the steps 1 to {total}."))?;
-    let context = p.life.steps[i].context.as_ref().map_err(not_recorded)?;
-    let mut items: Vec<&Row> = context.items.iter().map(|&i| &p.rows[i]).collect();
-    // Stable, so equal sizes keep their order in the prompt.
-    items.sort_by_key(|r| std::cmp::Reverse(r.chars));
-    let items_total = items.len();
-    let items = page(items, a.offset, a.limit, 100);
-    let mut out = step(&p, i);
-    out["session"] = a.session.into();
-    out["agent"] = a.agent.into();
-    out["items_total"] = items_total.into();
-    out["order"] = "largest first".into();
-    out["items"] = items.into_iter().map(|r| item(r, i)).collect();
-    Ok(out)
 }

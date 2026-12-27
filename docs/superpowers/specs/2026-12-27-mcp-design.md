@@ -31,7 +31,23 @@ flowchart LR
 - `show_*` checks its arguments first, so a wrong id gives the agent an error and leaves the window alone. The window then reads changed transcripts, because the agent can point at a newer chat than it shows.
 - The app shows no text from the agent. A caption written by a model would break the rule against generated text.
 
+- A finding has an id made from its scope, kind and target (`finding.rs`). The server and the window compute it alike, so one tool lists a finding and another opens it.
+- Tool outputs are summarised on a thread of the server's own, once `tool_outputs` is first called. A call waits up to 20 seconds, and `complete` says whether every transcript is in the numbers.
+- "No visible reference" is a hint, as on the pages. The tools never say "unused".
+
+## Tools and pages
+
+| Page | Silent | Show |
+|---|---|---|
+| Runs, Run breakdown | `status`, `list_runs`, `get_run` | `show_page`, `show_run` |
+| Findings, and why something was flagged | `list_findings`, `get_finding` | `show_page`, `show_finding` |
+| Lifetime | `get_context`, `get_item` | `show_context` |
+| Handoff view | `get_handoff` | `show_handoff` |
+| Agents: heatmap, trend, selection, tool outputs | `agent_history`, `explain_difference`, `tool_outputs` | `show_agents` |
+| Before / after | `compare_versions` | `show_comparison` |
+| Search, Source view | `search`, `read_lines` | `show_search`, `show_lines` |
+
 ## Not covered
 
-- The Tool outputs view and Before / after have no data tools. `show_page` opens Before / after without choosing versions.
 - The agent cannot see which page the user is on.
+- The agent cannot change anything: not the groups, the settings or the folder.

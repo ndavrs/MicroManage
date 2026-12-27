@@ -27,6 +27,7 @@ use micromanage_core::findings::{Fact, Finding, Kind, Ratio, Report};
 use micromanage_core::prices::{Estimate, default_table};
 use micromanage_core::source::{Source, Traced};
 use micromanage_core::time::Ts;
+use micromanage_mcp::show::RunPanel;
 use rust_i18n::t;
 
 use crate::detail_pane::{DetailEvent, DetailPane, SpanSection, SpanView};
@@ -385,6 +386,15 @@ impl RunView {
             return;
         };
         self.select_call(&b, lane, i, cx);
+    }
+
+    pub fn show_panel(&mut self, panel: RunPanel, cx: &mut Context<Self>) {
+        self.tab = match panel {
+            RunPanel::Findings => TokenTab::Findings,
+            RunPanel::TokensPerAgent => TokenTab::PerAgent,
+            RunPanel::TokensPerTurn => TokenTab::PerTurn,
+        };
+        cx.notify();
     }
 
     /// Selects this call and opens its details, now or once the run is read.
@@ -1825,18 +1835,11 @@ fn inspection(report: &Report, session: &str, names: &BTreeMap<usize, String>) -
     for (m, f) in report.ranked(session) {
         rows.push((
             m.index,
-            SourceRequest {
-                occurrences: f.occurrences.clone().into(),
-                subject: names[&m.index].clone(),
-                what: t!("nav.findings").to_string(),
-                value: finding_text(f),
-                sources: f.sources.clone().into(),
-                marks: match f.kind {
-                    Kind::Cache => MARK_TOKENS,
-                    Kind::Error => &["is_error", "timestamp"],
-                    _ => MARK_TIME,
-                },
-            },
+            crate::findings::finding_request(
+                t!("nav.findings").to_string(),
+                names[&m.index].clone(),
+                f,
+            ),
         ));
     }
     append(rows, None);

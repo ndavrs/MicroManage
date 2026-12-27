@@ -48,9 +48,32 @@ pub struct RunRow {
     pub token_sources: Vec<Source>,
 }
 
+pub const CLAUDE_MD: &str = "CLAUDE.md";
+
 impl RunRow {
     pub fn tool_calls(&self) -> u32 {
         self.tool_counts.values().sum()
+    }
+
+    /// The file whose versions describe the run: the agent's definition, or
+    /// `CLAUDE.md` for an orchestrator or a built-in agent.
+    pub fn definition(&self) -> String {
+        if self.orchestrator || matches!(self.version, DefVersion::BuiltIn) {
+            CLAUDE_MD.into()
+        } else {
+            format!(".claude/agents/{}.md", self.agent_type)
+        }
+    }
+
+    /// The version of `file` the run used. `None` when it does not use it.
+    pub fn version_of(&self, file: &str) -> Option<&DefVersion> {
+        if file == CLAUDE_MD {
+            Some(&self.claude_md)
+        } else if self.definition() == file {
+            Some(&self.version)
+        } else {
+            None
+        }
     }
 
     pub fn metric(&self, m: Metric) -> f64 {

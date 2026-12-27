@@ -69,13 +69,13 @@ fn silent_tools_give_the_documented_numbers() {
     assert_eq!(reads["total"], 7);
     assert_eq!(list(&reads["rows"]).len(), 7);
 
-    let groups = read::agent_history(d, args(json!({}))).unwrap();
+    let groups = agents::agent_history(d, args(json!({}))).unwrap();
     assert!(
         list(&groups["groups"])
             .iter()
             .any(|g| g["group"] == "code-reviewer")
     );
-    let group = read::agent_history(d, args(json!({ "group": "code-reviewer" }))).unwrap();
+    let group = agents::agent_history(d, args(json!({ "group": "code-reviewer" }))).unwrap();
     assert_eq!(group["total"], group["summary"]["wall_ms"]["runs"]);
     let found = read::list_findings(d, args(json!({}))).unwrap();
     assert!(found["total"].as_u64().unwrap() > 0);
@@ -85,15 +85,15 @@ fn silent_tools_give_the_documented_numbers() {
 fn context_lists_steps_and_what_they_held() {
     let cache = tempfile::tempdir().unwrap();
     let d = &mut data("lifetime/projects", cache.path());
-    let steps = read::context(d, args(json!({ "session": "l-refs" }))).unwrap();
+    let steps = lifetime::context(d, args(json!({ "session": "l-refs" }))).unwrap();
     assert_eq!(steps["steps_total"], 5);
     assert_eq!(steps["steps"][4]["after_compaction"], true);
-    let at = read::context(d, args(json!({ "session": "l-refs", "step": 2 }))).unwrap();
+    let at = lifetime::context(d, args(json!({ "session": "l-refs", "step": 2 }))).unwrap();
     let chars: u64 = (list(&at["items"]).iter())
         .map(|i| i["chars"].as_u64().unwrap())
         .sum();
     assert_eq!(at["context_chars"], chars);
-    let e = read::context(d, args(json!({ "session": "l-refs", "step": 6 }))).unwrap_err();
+    let e = lifetime::context(d, args(json!({ "session": "l-refs", "step": 6 }))).unwrap_err();
     assert_eq!(e, "The agent has the steps 1 to 5.");
 }
 
@@ -126,6 +126,169 @@ fn only_transcripts_can_be_read() {
     assert!(e.starts_with("The file has the lines 1 to"), "{e}");
 }
 
+#[test]
+fn a_finding_can_be_opened_by_its_id() {
+    let cache = tempfile::tempdir().unwrap();
+    let d = &mut data("projects", cache.path());
+    let scopes = [
+        json!({}),
+        json!({ "project": "-work-alpha" }),
+        json!({ "project": "-work-alpha", "agent": "code-reviewer" }),
+    ];
+    let mut ids = Vec::new();
+    for scope in scopes {
+        for f in list(&read::list_findings(d, args(scope)).unwrap()["findings"]) {
+            let got = read::get_finding(d, args(json!({ "id": f["id"] }))).unwrap();
+            for key in ["kind", "target", "matches", "ms", "tokens", "group"] {
+                assert_eq!(got[key], f[key], "{key}");
+            }
+            assert_eq!(got["matches"], list(&got["evidence"]).len());
+            assert!(!got["target"].as_str().unwrap().contains(char::is_control));
+            ids.push(f["id"].clone());
+        }
+    }
+    let run = read::get_run(d, args(json!({ "session": "s-orchestrator" }))).unwrap();
+    for f in list(&run["findings"]) {
+        let got = read::get_finding(d, args(json!({ "id": f["id"] }))).unwrap();
+        assert_eq!(
+            (&got["agent"], &got["session"]),
+            (&f["agent"], &run["session"])
+        );
+        ids.push(f["id"].clone());
+    }
+    let all = ids.len();
+    ids.sort_by_key(Value::to_string);
+    ids.dedup();
+    assert_eq!(ids.len(), all, "each finding has an id of its own");
+
+    let id = &ids[0];
+    check_finding(d, args(json!({ "id": id }))).unwrap();
+    check_finding(d, args(json!({ "id": id, "match": 0 }))).unwrap_err();
+    check_finding(d, args(json!({ "id": id, "match": 9_999 }))).unwrap_err();
+    check_finding(d, args(json!({ "id": "f_0" }))).unwrap_err();
+}
+
+#[test]
+fn a_run_compares_each_agent_with_its_group() {
+    let cache = tempfile::tempdir().unwrap();
+    let d = &mut data("projects", cache.path());
+    let run = read::get_run(d, args(json!({ "session": "s-orchestrator" }))).unwrap();
+    let reviewer = &run["agents"][1];
+    assert_eq!(reviewer["group"], "code-reviewer");
+    let share = &reviewer["ratios"]["permission_wait_share_of_wall_time"];
+    assert!(share["value"].as_f64().unwrap() > 0.5);
+    assert_eq!(share["group_in_other_runs"]["runs"], 3);
+    assert!(!list(&reviewer["measures"]).is_empty());
+}
+
+#[test]
+fn an_item_says_what_was_used_of_it() {
+    let cache = tempfile::tempdir().unwrap();
+    let d = &mut data("lifetime/projects", cache.path());
+    let life = lifetime::context(d, args(json!({ "session": "l-refs" }))).unwrap();
+    // The MCP report's result, by its call.
+    let call = (list(&life["steps"]).iter())
+        .flat_map(|s| list(&s["calls"]))
+        .find(|c| c["tool"] == "mcp__ci__report")
+        .unwrap();
+    let ask = json!({ "session": "l-refs", "call": call["id"] });
+    let item = lifetime::get_item(d, args(ask)).unwrap();
+    assert_eq!(item["is_json"], true);
+    assert!(item["text"].as_str().unwrap().contains("src/limits.rs"));
+    let used = (list(&item["values"]).iter())
+        .filter(|v| !list(&v["written_again"]).is_empty())
+        .count();
+    assert_eq!(item["references"]["values_referenced"], used);
+    assert!(used > 0);
+    // The same item by its number.
+    let ask = json!({ "session": "l-refs", "item": item["item"] });
+    assert_eq!(lifetime::get_item(d, args(ask)).unwrap(), item);
+    lifetime::get_item(d, args(json!({ "session": "l-refs" }))).unwrap_err();
+
+    let n = &item["item"];
+    let show = json!({ "session": "l-refs", "item": n, "open": true });
+    let Show::Context { at, .. } = check_context(d, args(show)).unwrap() else {
+        panic!("not a context");
+    };
+    assert_eq!(at.item, Some(n.as_u64().unwrap() as usize - 1));
+    for wrong in [
+        json!({ "session": "l-refs", "item": 9_999 }),
+        json!({ "session": "l-refs", "flag": 1 }),
+        json!({ "session": "l-refs", "open": true }),
+        json!({ "session": "l-refs", "item": n, "call": call["id"] }),
+    ] {
+        check_context(d, args(wrong)).unwrap_err();
+    }
+}
+
+#[test]
+fn handoffs_and_flags_are_reported() {
+    let cache = tempfile::tempdir().unwrap();
+    let d = &mut data("projects", cache.path());
+    let life = json!({ "session": "s-orchestrator", "agent": 1 });
+    let life = lifetime::context(d, args(life)).unwrap();
+    assert!((list(&life["flags"]).iter()).any(|f| f["kind"] == "rediscovery"));
+    let show = json!({ "session": "s-orchestrator", "agent": 1, "flag": 1, "open": true });
+    check_context(d, args(show)).unwrap();
+
+    let all = json!({ "session": "s-background", "agent": 1 });
+    let all = lifetime::get_handoff(d, args(all)).unwrap();
+    let kinds: Vec<&Value> = list(&all["messages"])
+        .iter()
+        .map(|m| &m["message"])
+        .collect();
+    assert_eq!(kinds, ["brief", "follow_up", "handback", "handback"]);
+    let brief = json!({ "session": "s-orchestrator", "agent": 1, "message": "brief" });
+    let got = lifetime::get_handoff(d, args(brief.clone())).unwrap();
+    assert!((list(&got["found_again"]).iter()).any(|a| a["flag"] == "rediscovery"));
+    check_handoff(d, args(brief)).unwrap();
+    let third = json!({
+        "session": "s-background", "agent": 1, "message": "handback", "number": 3
+    });
+    check_handoff(d, args(third)).unwrap_err();
+    // The top-level agent has no parent.
+    let top = json!({ "session": "s-background", "agent": 0, "message": "brief" });
+    check_handoff(d, args(top)).unwrap_err();
+}
+
+#[test]
+fn tool_outputs_are_summarised_when_asked_for() {
+    let cache = tempfile::tempdir().unwrap();
+    let d = &mut data("lifetime/projects", cache.path());
+    let all = agents::tool_outputs(d, args(json!({}))).unwrap();
+    assert_eq!(all["complete"], true);
+    let tool = json!({ "tool": "mcp__ci__report", "project": "-work-beta" });
+    let one = agents::tool_outputs(d, args(tool)).unwrap();
+    assert!((list(&one["fields"]).iter()).any(|f| f["field"] == "by_file.*"));
+    assert_eq!(one["tool"]["outputs"], list(&one["outputs"]).len());
+    agents::tool_outputs(d, args(json!({ "tool": "typo" }))).unwrap_err();
+}
+
+#[test]
+fn differing_runs_are_counted_against_the_rest() {
+    let cache = tempfile::tempdir().unwrap();
+    let d = &mut data("projects", cache.path());
+    let slow = json!([{ "session": "s-orchestrator", "agent": 1 }]);
+    let ask = json!({ "group": "code-reviewer", "runs": slow });
+    let got = agents::explain_difference(d, args(ask)).unwrap();
+    assert_eq!(
+        (&got["selected_runs"], &got["other_runs"]),
+        (&json!(1), &json!(3))
+    );
+    assert_eq!(got["differences"][0]["selected_share"], 1.0);
+    let ask = json!({ "group": "test-writer", "runs": slow });
+    agents::explain_difference(d, args(ask)).unwrap_err();
+
+    let ask = json!({ "project": "-work-alpha", "group": "code-reviewer" });
+    let got = agents::compare_versions(d, args(ask)).unwrap();
+    assert_eq!(got["file"], ".claude/agents/code-reviewer.md");
+    // Every run is counted once, under its version or as unknown.
+    let known: u64 = (list(&got["versions"]).iter())
+        .map(|v| v["runs"].as_u64().unwrap())
+        .sum();
+    assert_eq!(known + got["runs_of_unknown_version"].as_u64().unwrap(), 4);
+}
+
 /// The silent tools must not write where the app reads.
 #[test]
 fn the_apps_index_is_left_alone() {
@@ -140,36 +303,50 @@ fn the_apps_index_is_left_alone() {
 fn a_page_is_checked_before_the_window_is_asked() {
     let cache = tempfile::tempdir().unwrap();
     let d = &mut data("projects", cache.path());
-    let no = |r: Checked<Show>| r.unwrap_err();
-    check_page(d, args(json!({ "page": "findings" }))).unwrap();
+    let reviewer = json!({ "project": "-work-alpha", "agent": "code-reviewer" });
+    let with = |more: Value| {
+        let mut v = reviewer.clone();
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v
+    };
+    check_page(d, args(with(json!({ "page": "findings" })))).unwrap();
+    check_page(d, args(with(json!({ "page": "runs" })))).unwrap_err();
     check_page(
         d,
-        args(json!({ "page": "agents", "project": "-work-alpha", "agent": "code-reviewer" })),
+        args(with(json!({ "page": "findings", "agent": "typo" }))),
     )
-    .unwrap();
-    no(check_page(
+    .unwrap_err();
+    check_page(
         d,
-        args(json!({ "page": "agents", "agent": "code-reviewer" })),
-    ));
-    no(check_page(
-        d,
-        args(json!({ "page": "compare", "project": "-work-alpha" })),
-    ));
-    no(check_page(
-        d,
-        args(json!({ "page": "findings", "project": "-work-alpha", "agent": "typo" })),
-    ));
+        args(json!({ "page": "findings", "agent": "code-reviewer" })),
+    )
+    .unwrap_err();
+
+    let group = json!({ "project": "-work-alpha", "group": "code-reviewer", "view": "heatmap" });
+    check_agents(d, args(group.clone())).unwrap();
+    let mut runs = group.clone();
+    runs["runs"] = json!([{ "session": "s-orchestrator", "agent": 1 }]);
+    check_agents(d, args(runs.clone())).unwrap();
+    runs["runs"][0]["agent"] = 2.into();
+    check_agents(d, args(runs)).unwrap_err();
+    let mut tool = group.clone();
+    tool["tool"] = "Read".into();
+    check_agents(d, args(tool.clone())).unwrap_err();
+    tool["view"] = "tool_outputs".into();
+    check_agents(d, args(tool)).unwrap();
 
     check_agent(d, "s-solo", Some(0), None).unwrap();
     check_agent(d, "s-solo", Some(1), None).unwrap_err();
     check_agent(d, "s-solo", Some(0), Some("typo")).unwrap_err();
     // Steps count from 1 for the agent and from 0 for the window.
     let show = check_context(d, args(json!({ "session": "s-solo", "step": 1 }))).unwrap();
-    assert!(matches!(show, Show::Context { step: Some(0), .. }));
-    no(check_context(
-        d,
-        args(json!({ "session": "s-solo", "step": 0 })),
-    ));
+    let Show::Context { at, .. } = &show else {
+        panic!("not a context");
+    };
+    assert_eq!(at.step, Some(0));
+    check_context(d, args(json!({ "session": "s-solo", "step": 0 }))).unwrap_err();
     let e = point(d, &show).unwrap_err();
     assert!(e.starts_with("MicroManage is not open"), "{e}");
 }
@@ -230,7 +407,7 @@ fn a_session_runs_from_the_handshake_to_the_end() {
 #[test]
 fn only_show_tools_say_they_change_something() {
     let tools = Server::tool_router().list_all();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 23);
     for t in tools {
         let hints = t.annotations.unwrap();
         let shows = t.name.starts_with("show_");

@@ -110,13 +110,23 @@ claude mcp add --scope user micromanage -- micromanage mcp
 
 Use the full path of the executable when it is not on your `PATH`.
 
-| Kind | Tools | Effect on the window |
-|---|---|---|
-| Silent | `status`, `list_runs`, `get_run`, `list_findings`, `agent_history`, `get_context`, `search`, `read_lines` | None. They also work while MicroManage is closed. |
-| Show | `show_page`, `show_run`, `show_context`, `show_lines`, `show_search` | The open window comes to the front with that page, call, step, line or query. **Back to your page** returns you to where you were. |
+There are two kinds of tools. **Silent** tools give your agent data and leave
+the window as it is. They also work while MicroManage is closed. **Show** tools
+open a page in the open window and bring it to the front. **Back to your page**
+returns you to where you were, with your filters and selections.
 
-Ask, for example, "why was my last review run slow?" for an answer in the chat,
-or "show me the slowest call" to have it opened in the window.
+| To learn about | Silent | Show |
+|---|---|---|
+| Projects and runs | `status`, `list_runs`, `get_run` | `show_page`, `show_run` |
+| Recoverable waste, with its proof | `list_findings`, `get_finding` | `show_finding` |
+| An agent's context: steps, flags, items and what was used of them | `get_context`, `get_item` | `show_context` |
+| What a brief or a handback passed on, and what was read again | `get_handoff` | `show_handoff` |
+| One agent over many runs: trend, tool outputs, why some runs differ | `agent_history`, `tool_outputs`, `explain_difference` | `show_agents` |
+| Two versions of an agent's definition | `compare_versions` | `show_comparison` |
+| Any event or transcript line | `search`, `read_lines` | `show_search`, `show_lines` |
+
+Ask, for example, "what did the reviewer's brief leave out?" for an answer in
+the chat, or "show me the most expensive finding" to have it opened in the window.
 
 **What leaves your machine:** MicroManage itself still opens no network
 connection. However, whatever a tool returns goes to your agent, and your agent

@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::tooltip::Tooltip;
 use micromanage_core::handoff::{
-    Handoff, HandoffView, LINKED_HOLDERS, SenderRow, Shared, Where, Which, handoffs, load,
+    Handoff, HandoffView, LINKED_HOLDERS, SenderRow, Shared, Where, Which, load,
 };
 use micromanage_core::lifetime_page::{Kind, LifetimePage};
 use micromanage_core::run::Session;
@@ -91,17 +91,6 @@ pub(crate) struct CardLink {
     pub child: usize,
     pub which: Which,
     pub text: String,
-}
-
-/// Every message `agent` took part in: its own brief, follow-ups and
-/// handbacks when it is a subagent, then its children's.
-pub(crate) fn agent_handoffs(s: &Session, agent: usize) -> Vec<Handoff> {
-    let a = &s.agents[agent];
-    let own = a.parent.is_some().then_some(agent);
-    own.into_iter()
-        .chain(a.children.iter().copied())
-        .flat_map(|child| handoffs(s, child))
-        .collect()
 }
 
 /// The messages that reached the agent at `step`, or that it sent then as a
@@ -1327,6 +1316,7 @@ fn connectors(s: &Handoffs, v: &Arc<HandoffView>, rows: &[SenderRow], t: &Tokens
 mod tests {
     use super::*;
     use crate::lifetime_view::tests::data;
+    use micromanage_core::handoff::handoffs;
 
     #[test]
     fn tabs_name_each_message() {

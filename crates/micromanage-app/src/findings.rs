@@ -14,7 +14,7 @@ use gpui::{
 use gpui_component::input::{Input, InputState};
 use gpui_component::tooltip::Tooltip;
 use micromanage_core::findings::Report;
-use micromanage_core::findings::{Groups, Member};
+use micromanage_core::findings::{Finding, Groups, Kind, Member, Rollup};
 use rust_i18n::t;
 
 use crate::nav::{self, Page, SourceRequest};
@@ -52,6 +52,32 @@ fn agents<'a>(report: &'a Report, project: Option<&str>) -> impl Iterator<Item =
         .and_then(|key| report.projects.get(key))
         .into_iter()
         .flat_map(|p| p.by_agent.keys().map(String::as_str))
+}
+
+/// "3 of 12 sessions".
+pub fn frequency(row: &Rollup) -> String {
+    t!(
+        "rollup.frequency",
+        affected = row.affected,
+        total = row.total
+    )
+    .to_string()
+}
+
+/// Opens a finding with its matches and the lines that prove them.
+pub fn finding_request(what: String, subject: String, f: &Finding) -> SourceRequest {
+    SourceRequest {
+        occurrences: f.occurrences.clone().into(),
+        what,
+        subject,
+        value: crate::run_view::finding_text(f),
+        sources: f.sources.clone().into(),
+        marks: match f.kind {
+            Kind::Cache => nav::MARK_TOKENS,
+            Kind::Error => &["is_error", "timestamp"],
+            _ => nav::MARK_TIME,
+        },
+    }
 }
 
 pub struct Board {
@@ -102,9 +128,12 @@ impl Board {
         board
     }
 
-    /// Leaves the group editor. Its selection is kept.
-    pub fn show_ranking(&mut self, cx: &mut Context<Self>) {
-        self.editing = false;
+    /// Whether the group editor is open. Its selection is kept either way.
+    pub fn is_editing(&self) -> bool {
+        self.editing
+    }
+    pub fn set_editing(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.editing = on;
         cx.notify();
     }
 
@@ -436,25 +465,9 @@ impl Board {
                 .map(|i| {
                     let row = &rows[i];
                     let value = crate::run_view::finding_text(&row.finding);
-                    let frequency = t!(
-                        "rollup.frequency",
-                        affected = row.affected,
-                        total = row.total
-                    )
-                    .to_string();
-                    let request = SourceRequest {
-                        occurrences: row.finding.occurrences.clone().into(),
-                        what: frequency.clone(),
-                        subject: row.group.clone(),
-                        value: value.clone(),
-                        sources: row.finding.sources.clone().into(),
-                        marks: match row.finding.kind {
-                            micromanage_core::findings::Kind::Permission => nav::MARK_TIME,
-                            micromanage_core::findings::Kind::Error => &["is_error", "timestamp"],
-                            micromanage_core::findings::Kind::Cache => nav::MARK_TOKENS,
-                            _ => nav::MARK_TIME,
-                        },
-                    };
+                    let frequency = frequency(row);
+                    let request =
+                        finding_request(frequency.clone(), row.group.clone(), &row.finding);
                     div()
                         .group(ROW_GROUP)
                         .h(px(68.))

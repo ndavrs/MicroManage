@@ -2,13 +2,13 @@
 //! date before a tool reads it.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use micromanage_core::findings::{Groups, Report, analyze};
 use micromanage_core::history::{RunRow, rows};
-use micromanage_core::index::Index;
+use micromanage_core::index::{Index, OutputProgress, summarise_outputs};
 use micromanage_core::overview::{RunSummary, StatusCounts, runs_list, status_counts};
 use micromanage_core::prices::default_table;
 use micromanage_core::run::Session;
@@ -45,12 +45,33 @@ pub struct Snapshot {
 
 struct Open {
     folder: PathBuf,
-    index: Index,
+    index: Arc<Mutex<Index>>,
+    /// Summarises tool outputs on a thread of its own, once a tool needs them.
+    pass: Option<Pass>,
     checked: Option<Instant>,
     /// The index's `data_version` when the snapshot was made.
     seen: i64,
     groups: Groups,
     snapshot: Option<Arc<Snapshot>>,
+}
+
+struct Pass {
+    thread: std::thread::JoinHandle<Result<()>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if let Some(p) = &self.pass {
+            p.stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A tool that panicked left nothing half written: the index is written in
+/// transactions.
+fn lock(index: &Mutex<Index>) -> MutexGuard<'_, Index> {
+    index.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 pub struct Data {
@@ -86,7 +107,10 @@ impl Data {
         let mut open = match self.open.take() {
             Some(o) if o.folder == folder => o,
             _ => Open {
-                index: Index::open(&index_path(&self.config.cache, &folder)).map_err(text)?,
+                index: Arc::new(Mutex::new(
+                    Index::open(&index_path(&self.config.cache, &folder)).map_err(text)?,
+                )),
+                pass: None,
                 folder,
                 checked: None,
                 seen: 0,
@@ -95,8 +119,7 @@ impl Data {
             },
         };
         if now || open.checked.is_none_or(|t| t.elapsed() >= FRESH) {
-            let report = open
-                .index
+            let report = lock(&open.index)
                 .update(&open.folder, &AtomicBool::new(false), &|_| {})
                 .map_err(text)?;
             if report.parsed > 0 || report.removed > 0 {
@@ -116,8 +139,39 @@ impl Data {
         Ok(self.open(false)?.folder.clone())
     }
 
-    pub fn index(&mut self) -> Result<&mut Index> {
-        Ok(&mut self.open(false)?.index)
+    pub fn index(&mut self) -> Result<MutexGuard<'_, Index>> {
+        Ok(lock(&self.open(false)?.index))
+    }
+
+    /// Summarises the tool outputs of changed transcripts, and waits up to
+    /// `wait` for it. The work goes on after that, so a later call finds more.
+    pub fn summarise_outputs(&mut self, wait: Duration) -> Result<OutputProgress> {
+        let open = self.open(false)?;
+        if open.pass.as_ref().is_some_and(|p| p.thread.is_finished())
+            && let Some(p) = open.pass.take()
+        {
+            p.thread
+                .join()
+                .unwrap_or_else(|_| Err("Summarising tool outputs failed.".into()))?;
+        }
+        if open.pass.is_none() && !lock(&open.index).stale_outputs().map_err(text)?.is_empty() {
+            let (index, stop) = (open.index.clone(), Arc::new(AtomicBool::new(false)));
+            let ends = stop.clone();
+            let thread = std::thread::spawn(move || {
+                summarise_outputs(&index, &ends, 0.0)
+                    .map(|_| ())
+                    .map_err(text)
+            });
+            open.pass = Some(Pass { thread, stop });
+        }
+        let started = Instant::now();
+        while let Some(p) = &open.pass
+            && !p.thread.is_finished()
+            && started.elapsed() < wait
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        lock(&open.index).output_progress().map_err(text)
     }
 
     pub fn session(&mut self, id: &str) -> Result<Session> {
@@ -137,14 +191,14 @@ impl Data {
     pub fn snapshot(&mut self) -> Result<Arc<Snapshot>> {
         let groups = (self.config.groups)()?;
         let open = self.open(false)?;
-        let seen = open.index.data_version().map_err(text)?;
+        let seen = lock(&open.index).data_version().map_err(text)?;
         if let Some(s) = &open.snapshot
             && open.seen == seen
             && open.groups == groups
         {
             return Ok(s.clone());
         }
-        let sessions = open.index.sessions().map_err(text)?;
+        let sessions = lock(&open.index).sessions().map_err(text)?;
         let prices = default_table();
         let history = rows(&sessions, &groups, &mut VersionResolver::new(), &prices);
         let snapshot = Arc::new(Snapshot {

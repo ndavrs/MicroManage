@@ -26,6 +26,7 @@ use micromanage_core::history::{
 };
 use micromanage_core::source::Source;
 use micromanage_core::version::DefVersion;
+use micromanage_mcp::show::{self, AgentRun, Measure};
 use rust_i18n::t;
 
 use crate::format;
@@ -34,7 +35,7 @@ use crate::history_chart::{
 };
 use crate::nav::{self, MARK_TIME, MARK_TOKENS, Page, SourceRequest};
 use crate::pane::{AGENTS_PANEL, AGENTS_RUNS};
-use crate::scope::{Picker, Scoped};
+use crate::scope::{Picker, Scope, Scoped};
 use crate::store::{Changed, Snapshot, Store};
 use crate::theme::{Text, TextStyle, Tokens, panel, space, tokens};
 use crate::tool_outputs::{ToolOutputsView, ToolScope};
@@ -62,6 +63,27 @@ enum Chart {
     Trend,
     /// The Tool outputs view, in place of the charts and the runs.
     Tools,
+}
+
+/// The page as the user left it.
+pub struct AgentsState {
+    scope: Scope,
+    metric: Metric,
+    chart: Chart,
+    selected: HashSet<RunId>,
+    listed: Option<(String, Vec<RunId>)>,
+    outlines: Vec<((usize, usize), (usize, usize))>,
+    outline_grid: Option<GridKey>,
+    tool: Option<String>,
+}
+
+/// What the user's agent points at.
+pub struct AgentsAt {
+    pub scope: Scope,
+    pub view: show::AgentsView,
+    pub measure: Option<Measure>,
+    pub runs: Vec<AgentRun>,
+    pub tool: Option<String>,
 }
 
 /// What a session is called on screen: its first prompt and project.
@@ -692,6 +714,60 @@ impl AgentsView {
         self.selection_changed(cx);
     }
 
+    /// Everything an agent can change on the page, to put it back.
+    pub fn state(&self, cx: &App) -> AgentsState {
+        AgentsState {
+            scope: self.scope(),
+            metric: self.metric,
+            chart: self.chart,
+            selected: self.selected.clone(),
+            listed: self.listed.clone(),
+            outlines: self.outlines.clone(),
+            outline_grid: self.outline_grid,
+            tool: self.tools.read(cx).tool(cx),
+        }
+    }
+
+    pub fn restore(&mut self, s: AgentsState, w: &mut Window, cx: &mut Context<Self>) {
+        self.set_scope(s.scope, w, cx);
+        self.metric = s.metric;
+        self.selected = s.selected;
+        self.listed = s.listed;
+        self.outlines = s.outlines;
+        self.outline_grid = s.outline_grid;
+        // Leaves out runs that are gone.
+        self.refilter(cx);
+        self.set_chart(s.chart, cx);
+        self.tools.update(cx, |v, cx| v.open_tool(s.tool, cx));
+    }
+
+    /// Opens a tab for a project and a group, with only these runs selected.
+    pub fn point_at(&mut self, at: AgentsAt, w: &mut Window, cx: &mut Context<Self>) {
+        self.set_scope(at.scope, w, cx);
+        self.metric = match at.measure {
+            Some(Measure::WallTime) => Metric::WallMs,
+            Some(Measure::Tokens) => Metric::TotalTokens,
+            None => self.metric,
+        };
+        self.outlines.clear();
+        let runs = at.runs.into_iter().map(|r| (r.session, r.agent)).collect();
+        self.select(runs, false, cx);
+        let chart = match at.view {
+            show::AgentsView::Heatmap => Chart::Heatmap,
+            show::AgentsView::Trend => Chart::Trend,
+            show::AgentsView::ToolOutputs => Chart::Tools,
+        };
+        self.set_chart(chart, cx);
+        self.tools.update(cx, |v, cx| v.open_tool(at.tool, cx));
+    }
+
+    fn set_chart(&mut self, chart: Chart, cx: &mut Context<Self>) {
+        self.chart = chart;
+        self.tools
+            .update(cx, |v, cx| v.set_on(chart == Chart::Tools, cx));
+        cx.notify();
+    }
+
     fn list(&mut self, what: String, runs: Vec<RunId>, cx: &mut Context<Self>) {
         if runs.is_empty() {
             return;
@@ -1174,10 +1250,7 @@ impl AgentsView {
                 .text_color(if on { t.trace } else { t.ink_muted })
                 .cursor_pointer()
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    v.chart = which;
-                    v.tools
-                        .update(cx, |v, cx| v.set_on(which == Chart::Tools, cx));
-                    cx.notify();
+                    v.set_chart(which, cx);
                 }))
                 .child(t!(key).to_string().to_uppercase())
         };

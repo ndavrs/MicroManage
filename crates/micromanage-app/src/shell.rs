@@ -8,13 +8,15 @@ use gpui::{
     actions, div, px,
 };
 use micromanage_core::source::{LineRef, Source, SourceRole};
-use micromanage_mcp::show::{self, Answer, Show};
+use micromanage_mcp::finding::{self, Found};
+use micromanage_mcp::show::{Answer, Show};
 use rust_i18n::t;
 use std::path::Path;
 
-use crate::agents::AgentsView;
+use crate::agents::{AgentsAt, AgentsState, AgentsView};
 use crate::discover::Asked;
 use crate::find::{Closed, FindView};
+use crate::findings::finding_request;
 use crate::format;
 use crate::lifetime_view::{LifetimeView, OpenAt};
 use crate::nav::{Nav, NavEvent, Page, SourceRequest, Tab};
@@ -138,12 +140,15 @@ enum Shown {
     Source(Entity<SourceView>),
 }
 
-/// The user's own page and the filters that an agent can change.
+/// The user's own page and what their agent can change.
 struct Before {
     tab: Tab,
     stack: Vec<Shown>,
     findings: Scope,
-    agents: Scope,
+    /// The group editor was open on Findings.
+    editing: bool,
+    agents: AgentsState,
+    compare: [Option<String>; 5],
     runs: Option<String>,
     search: Asked,
 }
@@ -285,24 +290,32 @@ impl Shell {
             let run = snap.runs.iter().find(|r| r.session.session_id == id);
             run.map(crate::runs::prompt)
         };
+        let has_group = |project: Option<&str>, group: &str| {
+            let mut rows = snap.history.iter();
+            rows.any(|r| r.group == group && project.is_none_or(|p| r.project == p))
+        };
+        let has_project = |p: &Option<String>| {
+            p.as_ref()
+                .is_none_or(|p| snap.runs.iter().any(|r| r.session.project == *p))
+        };
         let found = match &show {
-            Show::Tab {
-                tab,
+            Show::Findings {
                 project: Some(p),
-                agent,
-            } => match (tab, agent) {
-                (show::Tab::Findings, Some(a)) => {
-                    (snap.findings.projects.get(p)).is_some_and(|p| p.by_agent.contains_key(a))
-                }
-                (show::Tab::Agents, Some(a)) => {
-                    (snap.history.iter()).any(|r| r.project == *p && r.group == *a)
-                }
-                _ => snap.runs.iter().any(|r| r.session.project == *p),
-            },
+                agent: Some(a),
+            } => (snap.findings.projects.get(p)).is_some_and(|p| p.by_agent.contains_key(a)),
+            Show::Findings { project, .. } | Show::Runs { project } => has_project(project),
+            Show::Finding { id, .. } => finding::find(&snap.findings, id).is_some(),
+            Show::Agents {
+                project,
+                group: Some(g),
+                ..
+            } => has_group(project.as_deref(), g),
+            Show::Agents { project, .. } => has_project(project),
+            Show::Compare { project, group, .. } => has_group(Some(project), group),
             Show::Run { session, .. } | Show::Context { session, .. } => title(session).is_some(),
             Show::Lines { file, .. } => (self.store.read(cx).folder.as_ref())
                 .is_some_and(|folder| Path::new(file).starts_with(folder)),
-            Show::Tab { project: None, .. } | Show::Search { .. } => true,
+            Show::Search { .. } => true,
         };
         if !found {
             return Answer::NotFound;
@@ -312,7 +325,9 @@ impl Shell {
                 tab: self.tab,
                 stack: std::mem::take(&mut self.stack),
                 findings: self.findings.read(cx).scope(),
-                agents: self.agents.read(cx).scope(),
+                editing: self.findings.read(cx).is_editing(),
+                agents: self.agents.read(cx).state(cx),
+                compare: self.compare.read(cx).choice(),
                 runs: self.runs.read(cx).filter(),
                 search: self.search.read(cx).asked(cx),
             });
@@ -320,37 +335,44 @@ impl Shell {
         self.find = None;
         self.help = false;
         match show {
-            Show::Tab {
-                tab,
-                project,
-                agent,
-            } => {
-                let tab = match tab {
-                    show::Tab::Findings => {
-                        self.findings.update(cx, |v, cx| {
-                            v.show_ranking(cx);
-                            v.set_scope((project, agent), window, cx)
-                        });
-                        Tab::Findings
-                    }
-                    show::Tab::Agents => {
-                        self.agents
-                            .update(cx, |v, cx| v.set_scope((project, agent), window, cx));
-                        Tab::Agents
-                    }
-                    show::Tab::Runs => {
-                        self.runs
-                            .update(cx, |v, cx| v.set_filter(project, window, cx));
-                        Tab::Runs
-                    }
-                    show::Tab::Compare => Tab::Compare,
+            Show::Findings { project, agent } => {
+                self.findings.update(cx, |v, cx| {
+                    v.set_editing(false, cx);
+                    v.set_scope((project, agent), window, cx)
+                });
+                self.go(Page::Tab(Tab::Findings), cx);
+            }
+            Show::Finding { id, at } => {
+                let Some(found) = finding::find(&snap.findings, &id) else {
+                    return Answer::NotFound;
                 };
-                self.go(Page::Tab(tab), cx);
+                let request = match found {
+                    Found::Rollup(r) => {
+                        let what = crate::findings::frequency(r);
+                        finding_request(what, r.group.clone(), &r.finding)
+                    }
+                    Found::Member(m, f) => {
+                        let subject = title(&m.session).unwrap_or_else(|| m.session.clone());
+                        let subject = format!("{} · {subject}", m.agent);
+                        finding_request(t!("nav.findings").to_string(), subject, f)
+                    }
+                };
+                self.go(Page::Tab(Tab::Findings), cx);
+                self.go(Page::Source(Box::new(request)), cx);
+                if let Some(s) = self.source() {
+                    s.update(cx, |s, cx| s.show_match(at, cx));
+                }
+            }
+            Show::Runs { project } => {
+                self.runs
+                    .update(cx, |v, cx| v.set_filter(project, window, cx));
+                self.go(Page::Tab(Tab::Runs), cx);
             }
             Show::Run {
                 session,
                 agent,
                 call,
+                panel,
             } => {
                 self.go(Page::Tab(Tab::Runs), cx);
                 let page = Page::Run {
@@ -359,26 +381,60 @@ impl Shell {
                     agent,
                 };
                 self.go(page, cx);
-                if let (Some(run), Some(call)) = (self.run(), call) {
-                    run.update(cx, |r, cx| r.point_at(call, cx));
+                if let Some(run) = self.run() {
+                    run.update(cx, |r, cx| {
+                        if let Some(panel) = panel {
+                            r.show_panel(panel, cx);
+                        }
+                        if let Some(call) = call {
+                            r.point_at(call, cx);
+                        }
+                    });
                 }
             }
-            Show::Context {
-                session,
-                agent,
-                step,
-                call,
-            } => {
+            Show::Context { session, agent, at } => {
                 self.go(Page::Tab(Tab::Runs), cx);
                 let page = Page::Lifetime {
                     title: title(&session).unwrap_or_default(),
                     session_id: session,
                     agent,
-                    step,
+                    step: None,
                     flag: None,
-                    item: call,
+                    item: None,
                 };
                 self.go(page, cx);
+                if let Some(l) = self.lifetime() {
+                    l.update(cx, |l, cx| l.point_at(at, cx));
+                }
+            }
+            Show::Agents {
+                project,
+                group,
+                view,
+                measure,
+                runs,
+                tool,
+            } => {
+                let at = AgentsAt {
+                    scope: (project, group),
+                    view,
+                    measure,
+                    runs,
+                    tool,
+                };
+                self.agents.update(cx, |v, cx| v.point_at(at, window, cx));
+                self.go(Page::Tab(Tab::Agents), cx);
+            }
+            Show::Compare {
+                project,
+                group,
+                file,
+                versions,
+            } => {
+                let [before, after] = versions.map_or([None, None], |v| v.map(Some));
+                let keys = [Some(project), Some(group), Some(file), before, after];
+                self.compare.update(cx, |v, cx| v.choose(keys, window, cx));
+                self.go(Page::Tab(Tab::Compare), cx);
             }
             Show::Lines { file, lines } => {
                 let run = snap.history.iter().find(|r| r.file == file);
@@ -416,13 +472,19 @@ impl Shell {
         Answer::Shown
     }
 
-    /// Back to the page the user was on, with its filters.
+    /// Back to the page the user was on, with its filters and selections.
     fn leave_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = self.before.take() else { return };
-        self.findings
-            .update(cx, |v, cx| v.set_scope(b.findings, window, cx));
+        self.findings.update(cx, |v, cx| {
+            v.set_editing(b.editing, cx);
+            v.set_scope(b.findings, window, cx)
+        });
         self.agents
-            .update(cx, |v, cx| v.set_scope(b.agents, window, cx));
+            .update(cx, |v, cx| v.restore(b.agents, window, cx));
+        if self.compare.read(cx).choice() != b.compare {
+            self.compare
+                .update(cx, |v, cx| v.choose(b.compare, window, cx));
+        }
         self.runs
             .update(cx, |v, cx| v.set_filter(b.runs, window, cx));
         if self.search.read(cx).asked(cx) != b.search {

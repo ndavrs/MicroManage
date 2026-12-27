@@ -75,6 +75,17 @@ fn step_after(steps: &[&Response], line: u32) -> Option<usize> {
     (i < steps.len()).then_some(i)
 }
 
+/// Every message `agent` took part in: its own brief, follow-ups and
+/// handbacks when it is a subagent, then its children's.
+pub fn agent_handoffs(s: &Session, agent: usize) -> Vec<Handoff> {
+    let a = &s.agents[agent];
+    let own = a.parent.is_some().then_some(agent);
+    own.into_iter()
+        .chain(a.children.iter().copied())
+        .flat_map(|child| handoffs(s, child))
+        .collect()
+}
+
 /// Every message between `child` and its parent: the brief, then the
 /// follow-ups, then the handbacks, each in order. Empty for the main agent.
 pub fn handoffs(session: &Session, child: usize) -> Vec<Handoff> {

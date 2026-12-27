@@ -1,16 +1,13 @@
 //! How core's values look in a tool's result.
 
 use micromanage_core::attribution::{TimeSplit, Tokens, WaitKind};
-use micromanage_core::findings::{Finding, Kind, Rule};
+use micromanage_core::findings::{Fact, Finding, Kind, Member, Ratio, Report, Rule};
 use micromanage_core::prices::Estimate;
 use micromanage_core::search::Cell;
-use micromanage_core::source::{Source, SourceRole, by_file};
+use micromanage_core::source::{Source, SourceRole, Traced, by_file};
 use micromanage_core::time::Ts;
 use micromanage_core::version::DefVersion;
 use serde_json::{Map, Value, json};
-
-/// Matches listed for one finding. `matches` still gives their number.
-const MATCHES: usize = 5;
 
 pub fn time(ts: Ts) -> Value {
     chrono::DateTime::from_timestamp_millis(ts).map_or(Value::Null, |t| {
@@ -110,8 +107,13 @@ pub fn version(v: &DefVersion) -> Value {
     }
 }
 
+/// What a finding is about. Core joins its parts with a control character.
+fn target(s: &str) -> String {
+    cut(&s.replace('\u{1f}', " "), 500)
+}
+
 /// The rule that matched, in the words of the app's "Why this was flagged".
-fn rule(r: Rule) -> Value {
+pub fn rule(r: Rule) -> Value {
     match r {
         Rule::ParentLookup => json!("a subagent repeated a lookup its parent had completed"),
         Rule::SiblingCall => json!("two children of one parent used the same tool on one target"),
@@ -138,12 +140,15 @@ fn rule(r: Rule) -> Value {
     }
 }
 
-pub fn finding(f: &Finding) -> Value {
+/// A finding with `limit` of its matches, after `skip` of them.
+pub fn finding(f: &Finding, skip: usize, limit: usize) -> Value {
     let examples: Vec<Value> = f
         .occurrences
         .iter()
-        .take(MATCHES)
-        .map(|o| {
+        .enumerate()
+        .skip(skip)
+        .take(limit)
+        .map(|(i, o)| {
             let points: Vec<Value> = o
                 .points
                 .iter()
@@ -158,11 +163,12 @@ pub fn finding(f: &Finding) -> Value {
                 })
                 .collect();
             json!({
+                "match": i + 1,
                 "session": o.session,
                 "rule": rule(o.rule),
                 "ms": o.ms,
                 "tokens": o.tokens,
-                "evidence": points,
+                "calls": points,
             })
         })
         .collect();
@@ -175,12 +181,57 @@ pub fn finding(f: &Finding) -> Value {
             Kind::Permission => "permission_wait",
             Kind::Error => "failed_tool",
         },
-        "target": cut(&f.target, 500),
-        "matches": f.count,
+        "target": target(&f.target),
+        "matches": f.occurrences.len(),
         "ms": f.ms,
         "tokens": f.tokens,
-        "examples": examples,
+        "evidence": examples,
     })
+}
+
+/// An agent's ratios, each beside its group's in other runs.
+pub fn ratios(report: &Report, m: &Member) -> Value {
+    let one = |r: Ratio, v: f64| {
+        let group = report
+            .baseline(m, r)
+            .map(|b| json!({ "median": b.value.median, "p90": b.value.p90, "runs": b.value.n }));
+        json!({ "value": v, "group_in_other_runs": group })
+    };
+    let name = |r: Ratio| match r {
+        Ratio::CacheHit => "cache_hit_share",
+        Ratio::WaitShare => "permission_wait_share_of_wall_time",
+        Ratio::RepeatShare => "repeated_call_share",
+        Ratio::ErrorShare => "failed_call_share",
+        Ratio::TokensPerCall => "tokens_per_call",
+        Ratio::HandbackPerToken => "handback_chars_per_token",
+        Ratio::PeakShare => "peak_context_share_of_200k",
+    };
+    let all: Map<String, Value> = (m.ratios.iter())
+        .map(|(r, v)| (name(*r).to_string(), one(*r, v.value)))
+        .collect();
+    all.into()
+}
+
+pub fn measures(m: &Member) -> Value {
+    let one = |f: &Traced<Fact>| {
+        let mut v = match &f.value {
+            Fact::SerialMs(ms) => json!({ "serial_siblings_span_less_longest_child_ms": ms }),
+            Fact::Context { read, .. } if f.sources.len() == 1 => {
+                json!({ "cached_tokens_at_first_response": read })
+            }
+            Fact::Context { read, change } => {
+                json!({ "cached_tokens": read, "change": change.to_string() })
+            }
+            Fact::Delegation { chars, tokens } => {
+                json!({ "handback_chars": chars, "child_tokens": tokens })
+            }
+            Fact::Result { tool, chars } => json!({ "tool": tool, "result_chars": chars }),
+            Fact::Compactions(n) => json!({ "context_compactions": n }),
+        };
+        v["sources"] = sources(&f.sources);
+        v
+    };
+    m.measures.iter().map(one).collect()
 }
 
 /// A search result's value. Durations are in milliseconds.

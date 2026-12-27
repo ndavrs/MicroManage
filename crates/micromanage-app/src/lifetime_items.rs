@@ -334,7 +334,7 @@ impl LifetimeView {
         cx.notify();
     }
 
-    fn set_order(&mut self, order: Order, cx: &mut Context<Self>) {
+    pub(crate) fn set_order(&mut self, order: Order, cx: &mut Context<Self>) {
         let Some(d) = self.data() else { return };
         if self.order == order {
             return;

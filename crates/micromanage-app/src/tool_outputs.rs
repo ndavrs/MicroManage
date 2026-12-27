@@ -246,6 +246,8 @@ pub struct ToolOutputsView {
     shown: Option<Arc<Shown>>,
     error: Option<String>,
     failed_open: bool,
+    /// A tool to open as soon as one of its outputs is summarised.
+    wanted: Option<String>,
     table: Entity<TableState<ToolRows>>,
     /// The table's width in the last frame, for its columns.
     table_width: Rc<Cell<f32>>,
@@ -269,6 +271,7 @@ impl ToolOutputsView {
         let subs = vec![cx.subscribe(&table, |this, table, e: &TableEvent, cx| {
             if let TableEvent::SelectRow(ix) = e {
                 let ix = *ix;
+                this.wanted = None;
                 table.update(cx, |s, _| {
                     let d = s.delegate_mut();
                     if let Some(r) = d.rows.get(ix) {
@@ -288,6 +291,7 @@ impl ToolOutputsView {
             shown: None,
             error: None,
             failed_open: false,
+            wanted: None,
             table,
             table_width: Rc::new(Cell::new(ALL_WIDTH)),
             week_width: Rc::new(Cell::new(400.)),
@@ -308,7 +312,37 @@ impl ToolOutputsView {
             s.delegate_mut().set(shown, label);
             s.refresh(cx);
         });
+        self.open_wanted(cx);
         cx.notify();
+    }
+
+    /// The tool open in the detail pane. `None` for All tools.
+    pub fn tool(&self, cx: &gpui::App) -> Option<String> {
+        self.table.read(cx).delegate().selected.clone()
+    }
+
+    /// Opens a tool, now or once its outputs are counted. `None` is All tools.
+    pub fn open_tool(&mut self, tool: Option<String>, cx: &mut Context<Self>) {
+        self.detail = DetailState::default();
+        self.table
+            .update(cx, |s, _| s.delegate_mut().selected = None);
+        self.wanted = tool;
+        self.open_wanted(cx);
+        cx.notify();
+    }
+
+    fn open_wanted(&mut self, cx: &mut Context<Self>) {
+        let Some(tool) = &self.wanted else { return };
+        let rows = &self.table.read(cx).delegate().rows;
+        let Some(ix) = rows.iter().position(|r| r.tool.as_ref() == Some(tool)) else {
+            return;
+        };
+        let tool = self.wanted.take();
+        self.table.update(cx, |s, cx| {
+            s.delegate_mut().selected = tool;
+            s.set_selected_row(ix, cx);
+            s.scroll_to_row(ix, cx);
+        });
     }
 
     /// The tool in the detail pane changed.

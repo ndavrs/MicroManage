@@ -14,18 +14,19 @@ use gpui::{
     Styled, Subscription, Task, UniformListScrollHandle, Window, div, px,
 };
 use micromanage_core::breakdown::{RunBreakdown, breakdown};
-use micromanage_core::handoff::Handoff;
+use micromanage_core::handoff::{Handoff, Which, agent_handoffs};
 use micromanage_core::index::Index;
 use micromanage_core::lifetime_page::{LifetimePage, Recorded, load_page};
 use micromanage_core::page_flags::{PageFlag, find, page_flags};
 use micromanage_core::prices::default_table;
 use micromanage_core::run::Session;
 use micromanage_core::source::{LineRef, Source, SourceRole};
+use micromanage_mcp::show::{ContextAt, ContextView, Message};
 use rust_i18n::t;
 
 use crate::detail_pane::{DetailEvent, DetailPane};
 use crate::format;
-use crate::lifetime_handoff::{Handoffs, agent_handoffs};
+use crate::lifetime_handoff::Handoffs;
 use crate::lifetime_items::{Cols, ROW_H};
 use crate::lifetime_motion::{Change, Motion, centred};
 use crate::lifetime_open::{Opened, after_close};
@@ -251,6 +252,8 @@ pub struct LifetimeView {
     pub(crate) flag: Option<usize>,
     /// The flag's earlier call, above `detail` in `Side::Both`.
     pub(crate) detail_first: Entity<DetailPane>,
+    /// Where the user's agent points, until the page is read.
+    point: Option<ContextAt>,
     _detail: Subscription,
     _detail_first: Subscription,
     _load: Task<()>,
@@ -327,6 +330,9 @@ impl LifetimeView {
                     }
                     Err(e) => v.load = Load::Failed(e),
                 }
+                if let Some(at) = v.point.take() {
+                    v.open_at(at, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -370,6 +376,7 @@ impl LifetimeView {
             handoff: None,
             flag: None,
             detail_first,
+            point: None,
             _detail: detail_sub,
             _detail_first: first_sub,
             _load: load,
@@ -380,6 +387,63 @@ impl LifetimeView {
         match &self.load {
             Load::Ready(d) => Some(d.clone()),
             _ => None,
+        }
+    }
+
+    /// Goes where the user's agent points, now or once the page is read.
+    pub fn point_at(&mut self, at: ContextAt, cx: &mut Context<Self>) {
+        match self.load {
+            Load::Reading => self.point = Some(at),
+            _ => self.open_at(at, cx),
+        }
+    }
+
+    fn open_at(&mut self, at: ContextAt, cx: &mut Context<Self>) {
+        let Some(d) = self.data() else { return };
+        // What was selected on an earlier visit is not what is pointed at.
+        self.item = None;
+        match at.view {
+            Some(ContextView::ByArrival) => self.set_view(Mode::Items, Order::Arrival, cx),
+            Some(ContextView::BySize) => self.set_view(Mode::Items, Order::Size, cx),
+            Some(ContextView::Stacked) => self.set_view(Mode::Stacked, self.order, cx),
+            None => {}
+        }
+        if let Some(step) = at.step {
+            self.select_step(step.min(d.page.life.steps.len().saturating_sub(1)), cx);
+        }
+        let transcript = &d.session.agents[d.agent].transcript;
+        let call = at.call.as_deref();
+        let row = (at.item).or_else(|| call.and_then(|id| d.page.row_of_call(transcript, id)));
+        if let Some(row) = row.filter(|r| *r < d.page.rows.len()) {
+            // Selecting it a second time would clear it.
+            self.item = None;
+            self.select_item(row, cx);
+            self.reveal_row(ScrollStrategy::Center);
+            if at.open {
+                self.open_item(cx);
+            }
+        }
+        let flag = (at.flag.as_ref()).and_then(|(id, other)| find(&d.flags, id, other));
+        if let Some(i) = flag {
+            self.select_flag(i, cx);
+            if at.open {
+                self.view_both(cx);
+            }
+        }
+        if let Some((message, n)) = at.message {
+            let which = match message {
+                Message::Brief => Which::Brief,
+                Message::FollowUp => Which::FollowUp(n),
+                Message::Handback => Which::Handback(n),
+            };
+            self.open_handoff(d.agent, which, cx);
+        }
+    }
+
+    fn set_view(&mut self, mode: Mode, order: Order, cx: &mut Context<Self>) {
+        self.set_order(order, cx);
+        if self.mode != mode {
+            self.toggle_mode(cx);
         }
     }
 
