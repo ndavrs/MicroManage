@@ -902,6 +902,28 @@
       "decided_at": "2026-12-26T18:38:27.5652141Z",
       "source_session": "20261226T182553Z-15fe0c",
       "recorded_by": "claude-code"
+    },
+    {
+      "id": "D-47",
+      "title": "Where is text search in the whole tool input handled?",
+      "status": "decided",
+      "context": "input contains 'x' and tostring(input) contains 'x' fail in KayCue 0.2.0, which rejects tostring() of an object.",
+      "options": [
+        {
+          "name": "KayCue",
+          "tradeoffs": "works as in Kusto for every app; KayCue must settle how JSON text agrees across databases"
+        },
+        {
+          "name": "input_text column in MicroManage",
+          "tradeoffs": "small change, but a second name for the same data"
+        }
+      ],
+      "decision": "KayCue. MicroManage adds no input_text column.",
+      "rationale": "The developer's choice on 2026-12-27: all three query forms should work in KayCue.",
+      "created_at": "2026-12-27T05:04:18.204903278Z",
+      "decided_at": "2026-12-27T05:04:18.204903278Z",
+      "source_session": "20261226T184206Z-aeebe8",
+      "recorded_by": "claude-code"
     }
   ]
 }

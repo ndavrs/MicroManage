@@ -119,3 +119,4 @@ Measured with `examples/index_bench` on 264,800 generated events, reading everyt
 
 - Booleans stored as text: `is_error` stays text until then (D-42).
 - A key column carried through the query: rows without `id` open nothing until then (D-46).
+- Text search in a whole JSON value: `input contains 'x'` and `tostring(input) contains 'x'` fail until then. See the [request](2026-12-26-kaycue-requirements.md#text-search-in-a-whole-json-value-requested-2026-12-27).

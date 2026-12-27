@@ -806,6 +806,23 @@
       "updated_at": "2026-12-25T08:54:58.3550714Z",
       "source_session": "20261225T084435Z-11e084",
       "recorded_by": "claude-code"
+    },
+    {
+      "id": "F-56",
+      "type": "question",
+      "text": "Why doesn't searching the whole json work? Can't you do tostring and contains?",
+      "about": [
+        "T-63"
+      ],
+      "status": "converted",
+      "answer": "It is valid KQL, but KayCue 0.2.0 makes tostring() of an object fail, because each database writes the same JSON as different text.",
+      "converted_to": [
+        "D-47"
+      ],
+      "created_at": "2026-12-27T05:04:18.174492687Z",
+      "updated_at": "2026-12-27T05:04:18.204903278Z",
+      "source_session": "20261226T184206Z-aeebe8",
+      "recorded_by": "claude-code"
     }
   ]
 }
