@@ -1,0 +1,25 @@
+[package]
+name = "micromanage-mcp"
+description = "Gives a user's own agent access to MicroManage over MCP, on this machine only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+micromanage-core.workspace = true
+chrono.workspace = true
+interprocess.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

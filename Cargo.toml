@@ -19,6 +19,13 @@ sha2 = "0.11"
 kaycue = "=0.2.0"
 tempfile = "3"
 micromanage-core = { path = "crates/micromanage-core" }
+micromanage-mcp = { path = "crates/micromanage-mcp" }
+# No HTTP transport: only stdin and stdout.
+rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-io"] }
+schemars = "1"
+tokio = { version = "1", default-features = false, features = ["rt", "time"] }
+interprocess = "2.4"
+futures = "0.3"
 gpui = "0.3"
 gpui_platform = "0.3"
 gpui-component = "1.0"

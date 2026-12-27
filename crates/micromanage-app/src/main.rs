@@ -1,6 +1,7 @@
 //! MicroManage desktop app. It renders what `micromanage-core` produces and
 //! computes no metrics of its own.
 
+mod agent;
 mod agents;
 mod compare;
 mod detail_pane;
@@ -57,6 +58,15 @@ fn main() {
         return;
     }
 
+    // `micromanage mcp` is the server that an agent starts. It opens no window.
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        if let Err(e) = agent::serve() {
+            eprintln!("micromanage mcp: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // gpui-component's icons, such as the sort arrows in table headers.
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
@@ -109,6 +119,7 @@ mod tests {
     fn every_key_the_app_uses_exists() {
         // A missing key comes back as the key itself.
         let src = [
+            include_str!("agent.rs"),
             include_str!("shell.rs"),
             include_str!("findings.rs"),
             include_str!("runs.rs"),

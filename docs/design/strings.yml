@@ -62,6 +62,14 @@ nav:
   find:
     en: "Find"
 
+agent:
+  shown:
+    en: "Your agent opened this page."
+  back:
+    en: "Back to your page"
+  lines:
+    en: "Lines your agent points at"
+
 status:
   unparsed:
     en: "%{count} unparsed"

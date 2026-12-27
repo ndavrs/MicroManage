@@ -99,6 +99,35 @@ the output tokens of those responses. The list stays sorted by count.
 The histogram and the sidebar describe events, so they are not available when a
 query returns totals or drops `ts`.
 
+## Use it from your agent
+
+`micromanage mcp` is an [MCP](https://modelcontextprotocol.io) server, so your
+own agent can read MicroManage. In Claude Code, add it once:
+
+```sh
+claude mcp add --scope user micromanage -- micromanage mcp
+```
+
+Use the full path of the executable when it is not on your `PATH`.
+
+| Kind | Tools | Effect on the window |
+|---|---|---|
+| Silent | `status`, `list_runs`, `get_run`, `list_findings`, `agent_history`, `get_context`, `search`, `read_lines` | None. They also work while MicroManage is closed. |
+| Show | `show_page`, `show_run`, `show_context`, `show_lines`, `show_search` | The open window comes to the front with that page, call, step, line or query. **Back to your page** returns you to where you were. |
+
+Ask, for example, "why was my last review run slow?" for an answer in the chat,
+or "show me the slowest call" to have it opened in the window.
+
+**What leaves your machine:** MicroManage itself still opens no network
+connection. However, whatever a tool returns goes to your agent, and your agent
+sends it to its model provider. That includes prompts, commands and tool results
+from any indexed chat, not only the current one. The server runs only when you
+have added it to an agent.
+
+The server keeps an index of its own beside the app's, so the first call reads
+every transcript and takes longer. Later calls read only changed files, at most
+every 30 seconds.
+
 ## Install
 
 Choose an archive matching your system and CPU from

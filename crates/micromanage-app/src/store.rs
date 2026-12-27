@@ -72,7 +72,7 @@ pub struct Changed;
 impl EventEmitter<Changed> for Store {}
 
 /// The OS cache directory, where the index lives.
-fn cache_dir() -> Option<PathBuf> {
+pub fn cache_dir() -> Option<PathBuf> {
     let env = |k: &str| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())
@@ -95,7 +95,7 @@ pub fn home_dir() -> Option<PathBuf> {
 }
 
 /// `CLAUDE_CONFIG_DIR/projects`, or `~/.claude/projects`.
-fn projects_folder() -> Option<PathBuf> {
+pub fn projects_folder() -> Option<PathBuf> {
     let env = std::env::var_os("CLAUDE_CONFIG_DIR");
     config_dir(env.as_deref(), home_dir().as_deref()).map(|c| c.join("projects"))
 }

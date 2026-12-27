@@ -186,11 +186,28 @@ fn project_choices<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<C
     );
     items
 }
+/// A project and an agent, when chosen.
+pub type Scope = (Option<String>, Option<String>);
+
 pub trait Scoped: Sized + 'static {
     fn project(&self) -> &Picker;
     fn agent(&self) -> &Picker;
     fn change_project(&mut self, key: Option<String>, window: &mut Window, cx: &mut Context<Self>);
     fn change_agent(&mut self, key: Option<String>, window: &mut Window, cx: &mut Context<Self>);
+    /// The project and the agent chosen.
+    fn scope(&self) -> Scope {
+        (self.project().key.clone(), self.agent().key.clone())
+    }
+    /// Chooses both. What is already chosen stays as it is, with its selection.
+    fn set_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
+        let (project, agent) = scope;
+        if self.project().key != project {
+            self.change_project(project, window, cx);
+        }
+        if self.agent().key != agent {
+            self.change_agent(agent, window, cx);
+        }
+    }
     fn filter(&self, cx: &Context<Self>) -> AnyElement {
         let project = cx.entity();
         let agent = cx.entity();

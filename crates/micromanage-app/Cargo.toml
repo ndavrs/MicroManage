@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 micromanage-core.workspace = true
+micromanage-mcp.workspace = true
+futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true

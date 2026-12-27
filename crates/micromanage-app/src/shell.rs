@@ -7,15 +7,20 @@ use gpui::{
     KeyBinding, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window,
     actions, div, px,
 };
+use micromanage_core::source::{LineRef, Source, SourceRole};
+use micromanage_mcp::show::{self, Answer, Show};
 use rust_i18n::t;
+use std::path::Path;
 
 use crate::agents::AgentsView;
+use crate::discover::Asked;
 use crate::find::{Closed, FindView};
 use crate::format;
 use crate::lifetime_view::{LifetimeView, OpenAt};
-use crate::nav::{Nav, NavEvent, Page, Tab};
+use crate::nav::{Nav, NavEvent, Page, SourceRequest, Tab};
 use crate::run_view::RunView;
 use crate::runs::RunsView;
+use crate::scope::{Scope, Scoped};
 use crate::settings_view::SettingsView;
 use crate::source_view::SourceView;
 use crate::store::{Failure, Phase, Store};
@@ -133,6 +138,16 @@ enum Shown {
     Source(Entity<SourceView>),
 }
 
+/// The user's own page and the filters that an agent can change.
+struct Before {
+    tab: Tab,
+    stack: Vec<Shown>,
+    findings: Scope,
+    agents: Scope,
+    runs: Option<String>,
+    search: Asked,
+}
+
 /// The newest stacked run of this session. `runs[i]` is the session id of
 /// stack entry `i` when it is a run.
 fn open_run_at(runs: &[Option<&str>], session_id: &str) -> Option<usize> {
@@ -153,6 +168,9 @@ pub struct Shell {
     focus: FocusHandle,
     /// The Ctrl+K popup, while open.
     find: Option<Entity<FindView>>,
+    /// Where the user was before their agent opened a page. Kept until they go
+    /// back there or choose a tab.
+    before: Option<Before>,
     /// The shortcuts panel behind "?".
     help: bool,
     _subs: Vec<Subscription>,
@@ -197,6 +215,7 @@ impl Shell {
         ];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        crate::agent::watch(window, cx);
         Shell {
             store,
             tab: Tab::Runs,
@@ -208,6 +227,7 @@ impl Shell {
             compare,
             settings,
             find: None,
+            before: None,
             help: false,
             focus,
             _subs: subs,
@@ -251,6 +271,193 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    pub fn store(&self) -> Entity<Store> {
+        self.store.clone()
+    }
+
+    /// Opens what the user's agent points at and brings the window forward. The
+    /// page is only replaced when the window has what was asked for.
+    pub fn show(&mut self, show: Show, window: &mut Window, cx: &mut Context<Self>) -> Answer {
+        let snap = self.store.read(cx).snapshot.clone();
+        let title = |id: &str| {
+            let run = snap.runs.iter().find(|r| r.session.session_id == id);
+            run.map(crate::runs::prompt)
+        };
+        let found = match &show {
+            Show::Tab {
+                tab,
+                project: Some(p),
+                agent,
+            } => match (tab, agent) {
+                (show::Tab::Findings, Some(a)) => {
+                    (snap.findings.projects.get(p)).is_some_and(|p| p.by_agent.contains_key(a))
+                }
+                (show::Tab::Agents, Some(a)) => {
+                    (snap.history.iter()).any(|r| r.project == *p && r.group == *a)
+                }
+                _ => snap.runs.iter().any(|r| r.session.project == *p),
+            },
+            Show::Run { session, .. } | Show::Context { session, .. } => title(session).is_some(),
+            Show::Lines { file, .. } => (self.store.read(cx).folder.as_ref())
+                .is_some_and(|folder| Path::new(file).starts_with(folder)),
+            Show::Tab { project: None, .. } | Show::Search { .. } => true,
+        };
+        if !found {
+            return Answer::NotFound;
+        }
+        if self.before.is_none() {
+            self.before = Some(Before {
+                tab: self.tab,
+                stack: std::mem::take(&mut self.stack),
+                findings: self.findings.read(cx).scope(),
+                agents: self.agents.read(cx).scope(),
+                runs: self.runs.read(cx).filter(),
+                search: self.search.read(cx).asked(cx),
+            });
+        }
+        self.find = None;
+        self.help = false;
+        match show {
+            Show::Tab {
+                tab,
+                project,
+                agent,
+            } => {
+                let tab = match tab {
+                    show::Tab::Findings => {
+                        self.findings.update(cx, |v, cx| {
+                            v.show_ranking(cx);
+                            v.set_scope((project, agent), window, cx)
+                        });
+                        Tab::Findings
+                    }
+                    show::Tab::Agents => {
+                        self.agents
+                            .update(cx, |v, cx| v.set_scope((project, agent), window, cx));
+                        Tab::Agents
+                    }
+                    show::Tab::Runs => {
+                        self.runs
+                            .update(cx, |v, cx| v.set_filter(project, window, cx));
+                        Tab::Runs
+                    }
+                    show::Tab::Compare => Tab::Compare,
+                };
+                self.go(Page::Tab(tab), cx);
+            }
+            Show::Run {
+                session,
+                agent,
+                call,
+            } => {
+                self.go(Page::Tab(Tab::Runs), cx);
+                let page = Page::Run {
+                    title: title(&session).unwrap_or_default(),
+                    session_id: session,
+                    agent,
+                };
+                self.go(page, cx);
+                if let (Some(run), Some(call)) = (self.run(), call) {
+                    run.update(cx, |r, cx| r.point_at(call, cx));
+                }
+            }
+            Show::Context {
+                session,
+                agent,
+                step,
+                call,
+            } => {
+                self.go(Page::Tab(Tab::Runs), cx);
+                let page = Page::Lifetime {
+                    title: title(&session).unwrap_or_default(),
+                    session_id: session,
+                    agent,
+                    step,
+                    flag: None,
+                    item: call,
+                };
+                self.go(page, cx);
+            }
+            Show::Lines { file, lines } => {
+                let run = snap.history.iter().find(|r| r.file == file);
+                let subject = run.and_then(|r| title(&r.session_id)).unwrap_or_default();
+                let file: std::sync::Arc<str> = file.into();
+                let sources: std::sync::Arc<[Source]> = lines
+                    .into_iter()
+                    .map(|line| Source {
+                        at: LineRef {
+                            file: file.clone(),
+                            line,
+                        },
+                        role: SourceRole::Counted,
+                    })
+                    .collect();
+                self.stack.clear();
+                let page = Page::Source(Box::new(SourceRequest {
+                    occurrences: [].into(),
+                    what: t!("agent.lines").to_string(),
+                    subject,
+                    value: format::count(sources.len() as u64),
+                    sources,
+                    marks: &[],
+                }));
+                self.go(page, cx);
+            }
+            Show::Search { query } => {
+                self.search
+                    .update(cx, |s, cx| s.ask(Asked::all_time(query), window, cx));
+                self.go(Page::Tab(Tab::Search), cx);
+            }
+        }
+        window.focus(&self.focus, cx);
+        window.activate_window();
+        Answer::Shown
+    }
+
+    /// Back to the page the user was on, with its filters.
+    fn leave_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.before.take() else { return };
+        self.findings
+            .update(cx, |v, cx| v.set_scope(b.findings, window, cx));
+        self.agents
+            .update(cx, |v, cx| v.set_scope(b.agents, window, cx));
+        self.runs
+            .update(cx, |v, cx| v.set_filter(b.runs, window, cx));
+        if self.search.read(cx).asked(cx) != b.search {
+            self.search.update(cx, |s, cx| s.ask(b.search, window, cx));
+        }
+        self.tab = b.tab;
+        self.stack = b.stack;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Says that the agent opened the page, and offers the way back.
+    fn render_shown(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::GAP)
+            .px(space::SIDE)
+            .py(px(6.))
+            .bg(t.soft_hl)
+            .border_b_1()
+            .border_color(t.frame)
+            .text(Text::Data)
+            .child(t!("agent.shown").to_string())
+            .child(button(
+                "leave-shown",
+                t!("agent.back"),
+                ButtonKind::Outline,
+                true,
+                t,
+                cx.listener(|v, _, w, cx| v.leave_shown(w, cx)),
+            ))
     }
 
     /// Cuts the stack back to the session's open run, or opens the run.
@@ -472,6 +679,7 @@ impl Shell {
     }
 
     fn tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.before = None;
         self.go(Page::Tab(tab), cx);
     }
 
@@ -910,6 +1118,7 @@ impl Render for Shell {
                 }
             }))
             .child(self.render_top(cx))
+            .when(self.before.is_some(), |el| el.child(self.render_shown(cx)))
             .child(
                 div()
                     .flex_1()

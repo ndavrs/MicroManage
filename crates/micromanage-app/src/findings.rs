@@ -102,6 +102,12 @@ impl Board {
         board
     }
 
+    /// Leaves the group editor. Its selection is kept.
+    pub fn show_ranking(&mut self, cx: &mut Context<Self>) {
+        self.editing = false;
+        cx.notify();
+    }
+
     fn change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Groups)) -> bool {
         let store = self.store.read(cx);
         if store.busy {

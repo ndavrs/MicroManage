@@ -209,6 +209,8 @@ pub struct RunView {
     /// Lanes whose tool rows are shown.
     open: HashSet<usize>,
     sel: Option<Sel>,
+    /// A call to select once the run is read, by its `tool_use` id.
+    point: Option<String>,
     call_order: Vec<CallKey>,
     tab: TokenTab,
     /// The sorted column of each token table, by [`TokenTab::ix`].
@@ -292,6 +294,9 @@ impl RunView {
                     Loaded::Missing => Load::Missing,
                     Loaded::Failed(e) => Load::Failed(e),
                 };
+                if let Some(id) = v.point.take() {
+                    v.open_call(&id, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -310,6 +315,7 @@ impl RunView {
             view: View { start: 0, len: 1 },
             open: HashSet::new(),
             sel: None,
+            point: None,
             call_order: Vec::new(),
             inspection: Default::default(),
             tab: TokenTab::Findings,
@@ -378,6 +384,30 @@ impl RunView {
         else {
             return;
         };
+        self.select_call(&b, lane, i, cx);
+    }
+
+    /// Selects this call and opens its details, now or once the run is read.
+    pub fn point_at(&mut self, call: String, cx: &mut Context<Self>) {
+        match self.load {
+            Load::Reading => self.point = Some(call),
+            _ => self.open_call(&call, cx),
+        }
+    }
+
+    fn open_call(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(b) = self.data() else { return };
+        let at = b.lanes.iter().enumerate().find_map(|(lane, l)| {
+            let i = l.calls.iter().position(|c| c.id == id)?;
+            Some((lane, i))
+        });
+        if let Some((lane, i)) = at {
+            self.select_call(&b, lane, i, cx);
+            self.open_detail(cx);
+        }
+    }
+
+    fn select_call(&mut self, b: &RunBreakdown, lane: usize, i: usize, cx: &mut Context<Self>) {
         let l = &b.lanes[lane];
         let call = &l.calls[i];
         self.open.insert(lane);
@@ -387,7 +417,7 @@ impl RunView {
         });
         if let Some(tool) = l.tools.iter().position(|t| t.name == call.name)
             && let Some(ix) = self
-                .rows(&b)
+                .rows(b)
                 .iter()
                 .position(|r| *r == Row::Tool(lane, tool))
         {

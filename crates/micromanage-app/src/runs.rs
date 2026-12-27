@@ -96,7 +96,7 @@ fn started(r: &RunSummary) -> Option<i64> {
     r.session.started.as_ref().map(|t| t.value)
 }
 
-fn prompt(r: &RunSummary) -> String {
+pub fn prompt(r: &RunSummary) -> String {
     r.session
         .first_prompt
         .as_ref()
@@ -371,6 +371,15 @@ impl RunsView {
     fn change_project(&mut self, key: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.project.pick(key, window, cx);
         self.refilter(cx);
+    }
+    /// The project filter.
+    pub fn filter(&self) -> Option<String> {
+        self.project.key.clone()
+    }
+    pub fn set_filter(&mut self, key: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
+        if self.project.key != key {
+            self.change_project(key, w, cx);
+        }
     }
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let rows: Vec<RunSummary> = self
