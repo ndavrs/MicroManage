@@ -130,7 +130,7 @@ impl LifetimeView {
     }
 
     /// The selected flag's two calls, the earlier one on top.
-    fn view_both(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn view_both(&mut self, cx: &mut Context<Self>) {
         let Some(d) = self.data() else { return };
         let Some(f) = self.flag.and_then(|i| d.flags.get(i)) else {
             return;

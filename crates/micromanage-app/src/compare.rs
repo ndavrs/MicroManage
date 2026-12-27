@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement;
 use micromanage_core::{
-    history::{RunRow, stats},
+    history::{CLAUDE_MD, RunRow, stats},
     version::{DefVersion, definition_diff},
 };
 use rust_i18n::t;
@@ -36,24 +36,6 @@ const METRICS: Split = Split {
     min_other: 240.,
     gapped: true,
 };
-const CLAUDE: &str = "CLAUDE.md";
-
-fn definition(r: &RunRow) -> String {
-    if r.orchestrator || matches!(r.version, DefVersion::BuiltIn) {
-        CLAUDE.into()
-    } else {
-        format!(".claude/agents/{}.md", r.agent_type)
-    }
-}
-fn version<'a>(r: &'a RunRow, file: &str) -> Option<&'a DefVersion> {
-    if file == CLAUDE {
-        Some(&r.claude_md)
-    } else if definition(r) == file {
-        Some(&r.version)
-    } else {
-        None
-    }
-}
 fn choices(names: BTreeSet<String>) -> Vec<(String, String)> {
     names.into_iter().map(|s| (s.clone(), s)).collect()
 }
@@ -130,6 +112,24 @@ impl Compare {
         }
         self.refresh(None, w, cx);
     }
+    /// The project, the group, the file and the two versions chosen.
+    pub fn choice(&self) -> [Option<String>; 5] {
+        [
+            &self.project,
+            &self.group,
+            &self.file,
+            &self.before,
+            &self.after,
+        ]
+        .map(|p| p.key.clone())
+    }
+    /// Chooses all five. What is missing or gone is chosen as on a first visit.
+    pub fn choose(&mut self, keys: [Option<String>; 5], w: &mut Window, cx: &mut Context<Self>) {
+        for (i, key) in keys.into_iter().enumerate() {
+            self.picker(i).key = key;
+        }
+        self.refresh(None, w, cx);
+    }
     pub fn focus_run(&mut self, id: &str, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         let snap = self.store.read(cx).snapshot.clone();
         if let Some(r) = snap
@@ -139,11 +139,12 @@ impl Compare {
         {
             self.project.key = Some(r.project.clone());
             self.group.key = Some(r.group.clone());
-            self.file.key = Some(definition(r));
+            self.file.key = Some(r.definition());
             self.before.key = None;
             self.after.key = None;
             self.refresh(
-                version(r, self.file.key.as_deref().unwrap()).and_then(DefVersion::hash),
+                r.version_of(self.file.key.as_deref().unwrap())
+                    .and_then(DefVersion::hash),
                 w,
                 cx,
             );
@@ -181,14 +182,14 @@ impl Compare {
         let mut files = choices(
             group
                 .clone()
-                .map(|(_, r)| definition(r))
-                .filter(|f| f != CLAUDE)
+                .map(|(_, r)| r.definition())
+                .filter(|f| f != CLAUDE_MD)
                 .collect(),
         );
-        files.push((CLAUDE.into(), CLAUDE.into()));
+        files.push((CLAUDE_MD.into(), CLAUDE_MD.into()));
         self.file.required(files, w, cx);
         let file = self.file.key.clone().unwrap();
-        let scoped = group.filter_map(|(i, r)| version(r, &file).map(|v| (i, v)));
+        let scoped = group.filter_map(|(i, r)| r.version_of(&file).map(|v| (i, v)));
         let commits: Vec<_> = scoped
             .clone()
             .filter_map(|(_, v)| match v {
@@ -720,13 +721,13 @@ mod tests {
         };
         let mut b = a.clone();
         b.agent_type = "writer".into();
-        let file = definition(&a);
-        assert_eq!(version(&a, &file), Some(&a.version));
-        assert_eq!(version(&b, &file), None);
-        assert_eq!(version(&a, CLAUDE), Some(&a.claude_md));
-        assert_eq!(version(&b, CLAUDE), Some(&a.claude_md));
+        let file = a.definition();
+        assert_eq!(a.version_of(&file), Some(&a.version));
+        assert_eq!(b.version_of(&file), None);
+        assert_eq!(a.version_of(CLAUDE_MD), Some(&a.claude_md));
+        assert_eq!(b.version_of(CLAUDE_MD), Some(&a.claude_md));
         b.version = DefVersion::BuiltIn;
-        assert_eq!(definition(&b), CLAUDE);
+        assert_eq!(b.definition(), CLAUDE_MD);
     }
     #[test]
     fn adjacent_pair_includes_requested_version() {

@@ -77,6 +77,8 @@ const FACETS: [&str; 13] = [
 const TOP: usize = 6;
 /// Most values "Show all" lists.
 const ALL_CAP: usize = 1000;
+/// The choice without a time range.
+const ALL_TIME: usize = 2;
 type Span = (i64, i64);
 
 struct Results {
@@ -88,6 +90,25 @@ struct Results {
     /// `None` when the result does not have the column.
     counts: Vec<Option<Vec<FacetValue>>>,
     all: Option<AllValues>,
+}
+/// What the page was asked for.
+#[derive(Clone, PartialEq)]
+pub struct Asked {
+    text: String,
+    query: String,
+    range: Option<Span>,
+    preset: usize,
+}
+impl Asked {
+    /// A query over all time.
+    pub fn all_time(query: String) -> Self {
+        Self {
+            text: query.clone(),
+            query,
+            range: None,
+            preset: ALL_TIME,
+        }
+    }
 }
 /// Every value of one facet, up to ALL_CAP, and how many there are.
 struct AllValues {
@@ -242,7 +263,7 @@ impl Discover {
             _subs: subs,
             active: false,
             query: String::new(),
-            preset: 2,
+            preset: ALL_TIME,
             range: None,
             more_error: None,
             open: None,
@@ -264,6 +285,23 @@ impl Discover {
             self.active = true;
             self.load(cx)
         }
+    }
+    /// The query, what the bar holds and the time range.
+    pub fn asked(&self, cx: &App) -> Asked {
+        Asked {
+            text: self.bar.read(cx).text(cx),
+            query: self.query.clone(),
+            range: self.range,
+            preset: self.preset,
+        }
+    }
+    /// Puts back a query, or runs one that did not come from the bar.
+    pub fn ask(&mut self, a: Asked, w: &mut Window, cx: &mut Context<Self>) {
+        self.bar.update(cx, |b, cx| b.set_text(a.text, w, cx));
+        self.query = a.query;
+        // The page loads the query itself when it opens for the first time.
+        self.active = true;
+        self.set_range(a.range, a.preset, cx)
     }
     pub fn focus(&self, w: &mut Window, cx: &mut App) {
         self.bar.update(cx, |b, cx| b.focus(w, cx))

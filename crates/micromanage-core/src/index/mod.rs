@@ -409,6 +409,20 @@ impl Index {
         Ok(())
     }
 
+    /// Whether this transcript file is indexed.
+    pub fn has_file(&self, path: &str) -> Result<bool> {
+        let mut q = self.conn.prepare("SELECT 1 FROM files WHERE path = ?1")?;
+        Ok(q.exists([path])?)
+    }
+
+    /// A number that changes when another connection has written the index.
+    /// This connection's own writes do not change it.
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
     pub fn counts(&self) -> Result<Counts> {
         let n = |sql: &str| -> Result<usize> {
             Ok(self.conn.query_row(sql, [], |r| r.get::<_, i64>(0))? as usize)

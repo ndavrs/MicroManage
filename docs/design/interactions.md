@@ -20,6 +20,12 @@ flowchart TD
 
 The six tabs are always visible: Findings, Runs, Agents, Before / after, Search, Settings. The Lifetime page and the source view keep the tab they were opened from. Show in timeline, on the Lifetime page, selects that agent. When its run is already open, it goes back to that run and keeps the zoom.
 
+## A page opened by the user's agent
+
+An agent connected over MCP can open a page (`show_*` tools). The window comes to the front, and a strip under the tabs says "Your agent opened this page." with **Back to your page**, which restores the page, the pages under it, the filters and the search query. A second page from the agent replaces the first, and the way back stays the user's own page. Choosing a tab keeps the user there and removes the strip.
+
+The app shows no text written by an agent. The agent explains in its own chat; the window only points.
+
 ## A number opens its transcript lines
 
 There is one affordance, used on every screen.

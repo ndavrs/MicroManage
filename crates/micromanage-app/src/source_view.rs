@@ -269,6 +269,19 @@ impl SourceView {
         detail.track(parts.track(panes, px(0.)), px(0.))
     }
 
+    /// Opens one match of a finding at its first call.
+    pub fn show_match(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(o) = self.req.occurrences.get(i) else {
+            return;
+        };
+        let first = o.points.first().map(|p| p.at.line.clone());
+        self.occurrence = i;
+        if let Some(at) = first {
+            self.show_evidence(&at, cx);
+        }
+        cx.notify();
+    }
+
     fn show_evidence(&mut self, at: &LineRef, cx: &mut Context<Self>) {
         if let Some(i) = self.files.iter().position(|(file, _)| *file == at.file) {
             self.select_file(i, cx);
@@ -343,12 +356,8 @@ impl SourceView {
                     t,
                     move |delta, _, cx| {
                         this.update(cx, |v, cx| {
-                            v.occurrence =
-                                (v.occurrence as isize + delta).rem_euclid(n as isize) as usize;
-                            if let Some(p) = v.req.occurrences[v.occurrence].points.first() {
-                                v.show_evidence(&p.at.line.clone(), cx);
-                            }
-                            cx.notify();
+                            let next = (v.occurrence as isize + delta).rem_euclid(n as isize);
+                            v.show_match(next as usize, cx);
                         });
                     },
                 ));

@@ -27,6 +27,7 @@ use micromanage_core::findings::{Fact, Finding, Kind, Ratio, Report};
 use micromanage_core::prices::{Estimate, default_table};
 use micromanage_core::source::{Source, Traced};
 use micromanage_core::time::Ts;
+use micromanage_mcp::show::RunPanel;
 use rust_i18n::t;
 
 use crate::detail_pane::{DetailEvent, DetailPane, SpanSection, SpanView};
@@ -209,6 +210,8 @@ pub struct RunView {
     /// Lanes whose tool rows are shown.
     open: HashSet<usize>,
     sel: Option<Sel>,
+    /// A call to select once the run is read, by its `tool_use` id.
+    point: Option<String>,
     call_order: Vec<CallKey>,
     tab: TokenTab,
     /// The sorted column of each token table, by [`TokenTab::ix`].
@@ -292,6 +295,9 @@ impl RunView {
                     Loaded::Missing => Load::Missing,
                     Loaded::Failed(e) => Load::Failed(e),
                 };
+                if let Some(id) = v.point.take() {
+                    v.open_call(&id, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -310,6 +316,7 @@ impl RunView {
             view: View { start: 0, len: 1 },
             open: HashSet::new(),
             sel: None,
+            point: None,
             call_order: Vec::new(),
             inspection: Default::default(),
             tab: TokenTab::Findings,
@@ -378,6 +385,39 @@ impl RunView {
         else {
             return;
         };
+        self.select_call(&b, lane, i, cx);
+    }
+
+    pub fn show_panel(&mut self, panel: RunPanel, cx: &mut Context<Self>) {
+        self.tab = match panel {
+            RunPanel::Findings => TokenTab::Findings,
+            RunPanel::TokensPerAgent => TokenTab::PerAgent,
+            RunPanel::TokensPerTurn => TokenTab::PerTurn,
+        };
+        cx.notify();
+    }
+
+    /// Selects this call and opens its details, now or once the run is read.
+    pub fn point_at(&mut self, call: String, cx: &mut Context<Self>) {
+        match self.load {
+            Load::Reading => self.point = Some(call),
+            _ => self.open_call(&call, cx),
+        }
+    }
+
+    fn open_call(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(b) = self.data() else { return };
+        let at = b.lanes.iter().enumerate().find_map(|(lane, l)| {
+            let i = l.calls.iter().position(|c| c.id == id)?;
+            Some((lane, i))
+        });
+        if let Some((lane, i)) = at {
+            self.select_call(&b, lane, i, cx);
+            self.open_detail(cx);
+        }
+    }
+
+    fn select_call(&mut self, b: &RunBreakdown, lane: usize, i: usize, cx: &mut Context<Self>) {
         let l = &b.lanes[lane];
         let call = &l.calls[i];
         self.open.insert(lane);
@@ -387,7 +427,7 @@ impl RunView {
         });
         if let Some(tool) = l.tools.iter().position(|t| t.name == call.name)
             && let Some(ix) = self
-                .rows(&b)
+                .rows(b)
                 .iter()
                 .position(|r| *r == Row::Tool(lane, tool))
         {
@@ -1795,18 +1835,11 @@ fn inspection(report: &Report, session: &str, names: &BTreeMap<usize, String>) -
     for (m, f) in report.ranked(session) {
         rows.push((
             m.index,
-            SourceRequest {
-                occurrences: f.occurrences.clone().into(),
-                subject: names[&m.index].clone(),
-                what: t!("nav.findings").to_string(),
-                value: finding_text(f),
-                sources: f.sources.clone().into(),
-                marks: match f.kind {
-                    Kind::Cache => MARK_TOKENS,
-                    Kind::Error => &["is_error", "timestamp"],
-                    _ => MARK_TIME,
-                },
-            },
+            crate::findings::finding_request(
+                t!("nav.findings").to_string(),
+                names[&m.index].clone(),
+                f,
+            ),
         ));
     }
     append(rows, None);

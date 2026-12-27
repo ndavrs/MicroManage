@@ -99,6 +99,45 @@ the output tokens of those responses. The list stays sorted by count.
 The histogram and the sidebar describe events, so they are not available when a
 query returns totals or drops `ts`.
 
+## Use it from your agent
+
+`micromanage mcp` is an [MCP](https://modelcontextprotocol.io) server, so your
+own agent can read MicroManage. In Claude Code, add it once:
+
+```sh
+claude mcp add --scope user micromanage -- micromanage mcp
+```
+
+Use the full path of the executable when it is not on your `PATH`.
+
+There are two kinds of tools. **Silent** tools give your agent data and leave
+the window as it is. They also work while MicroManage is closed. **Show** tools
+open a page in the open window and bring it to the front. **Back to your page**
+returns you to where you were, with your filters and selections.
+
+| To learn about | Silent | Show |
+|---|---|---|
+| Projects and runs | `status`, `list_runs`, `get_run` | `show_page`, `show_run` |
+| Recoverable waste, with its proof | `list_findings`, `get_finding` | `show_finding` |
+| An agent's context: steps, flags, items and what was used of them | `get_context`, `get_item` | `show_context` |
+| What a brief or a handback passed on, and what was read again | `get_handoff` | `show_handoff` |
+| One agent over many runs: trend, tool outputs, why some runs differ | `agent_history`, `tool_outputs`, `explain_difference` | `show_agents` |
+| Two versions of an agent's definition | `compare_versions` | `show_comparison` |
+| Any event or transcript line | `search`, `read_lines` | `show_search`, `show_lines` |
+
+Ask, for example, "what did the reviewer's brief leave out?" for an answer in
+the chat, or "show me the most expensive finding" to have it opened in the window.
+
+**What leaves your machine:** MicroManage itself still opens no network
+connection. However, whatever a tool returns goes to your agent, and your agent
+sends it to its model provider. That includes prompts, commands and tool results
+from any indexed chat, not only the current one. The server runs only when you
+have added it to an agent.
+
+The server keeps an index of its own beside the app's, so the first call reads
+every transcript and takes longer. Later calls read only changed files, at most
+every 30 seconds.
+
 ## Install
 
 Choose an archive matching your system and CPU from

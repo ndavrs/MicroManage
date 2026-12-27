@@ -39,7 +39,7 @@ The name is the joke (the user gets to be the toxic manager of their agents). Th
 - Any number produced by anything except parsing, arithmetic and exact matching. Same input always gives the same output.
 - Ranking runs or agents by consumption. Only recoverable waste is ranked.
 - Turning into another token-cost counter (ccusage, tokscale and codeburn already fill that space).
-- Transcript data leaving the machine. There are no network calls at all.
+- Transcript data leaving the machine. There are no network calls at all. The exception, added 2026-12-27 at the developer's request, is the [MCP server](2026-12-27-mcp-design.md): it hands data to an agent the user connected, and that agent sends it to its model provider.
 - Silently showing wrong numbers when Claude Code changes its transcript format.
 
 ## Where it sits in the market
