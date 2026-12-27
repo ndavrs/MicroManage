@@ -852,6 +852,20 @@
       "updated_at": "2026-12-27T07:17:23.533386415Z",
       "source_session": "20261226T184206Z-aeebe8",
       "recorded_by": "claude-code"
+    },
+    {
+      "id": "F-59",
+      "type": "bug",
+      "text": "Cursor is invisible.",
+      "about": [
+        "T-65"
+      ],
+      "status": "accepted",
+      "note": "The theme never set the text cursor's colour, so it was dark on the dark theme. It now has the text colour.",
+      "created_at": "2026-12-27T07:25:04.59760253Z",
+      "updated_at": "2026-12-27T07:25:04.59760253Z",
+      "source_session": "20261226T184206Z-aeebe8",
+      "recorded_by": "claude-code"
     }
   ]
 }
